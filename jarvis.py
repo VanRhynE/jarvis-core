@@ -499,8 +499,7 @@ def process_request(question: str) -> bool:
             print(f"\n{PERSONA['name']}: {reply}")
             log_event(question, "settings", reply)
             record = records.new_record(question, "settings", reply, 0)
-            records.save(record)
-            CONVERSATION.last_id = record["id"]
+            records.save(record)  # kept, but 'details' and 'mark' look at the last answer, not at settings
             if STATE["voice"]:
                 speak(reply)
             return False

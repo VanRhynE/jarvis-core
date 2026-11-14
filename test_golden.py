@@ -117,6 +117,8 @@ check("records: worker output is kept", lines == ["[news worker] topics: ['space
 rec = records.new_record("what is 2+2", "math", "2 plus 2 is 4.", 0.4, "qwen3:8b", evidence=[{"kind": "calculation", "result": 4}], log=lines)
 check("records: saved", records.save(rec) is True)
 check("records: read back", records.last_request()["id"] == rec["id"])
+records.save(records.new_record("name: Jarvis", "settings", "Okay.", 0))
+check("records: settings changes are not the 'last request'", records.last_request()["id"] == rec["id"])
 check("records: label saved", records.add_label(rec["id"], "wrong", "should say four"))
 check("records: label found", records.labels_for(rec["id"])[0]["note"] == "should say four")
 with open(records.RECORDS_FILE, "a", encoding="utf-8") as f:

@@ -131,8 +131,9 @@ def read_all() -> list:
 
 
 def last_request():
+    """The latest answered request. Settings changes are skipped: nobody marks those."""
     for item in reversed(read_all()):
-        if item.get("type") == "request":
+        if item.get("type") == "request" and item.get("route") != "settings":
             return item
     return None
 

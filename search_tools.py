@@ -4,7 +4,11 @@ from urllib.parse import urlparse
 MAX_RESULTS = 6
 BODY_CHARS = 240
 TIMEOUT = 10
-TRIES = 3  # engines are chosen at random on every call, so an empty answer is worth repeating
+TRIES = 3  # the first try uses the engines below, later tries let the package pick at random
+PREFERRED = {  # engines that answered in `python search_check.py` on this computer
+    "news": "bing,duckduckgo",
+    "web": "yahoo,wikipedia",
+}
 REGION = "us-en"  # must look like 'us-en': some engines use the part after the dash as a language code
 
 
@@ -66,10 +70,12 @@ def web_search(query: str, prefer: str = "news", alt_query: str = "") -> list:
 
     def run_news(q):
         attempts.append("news")
-        for _ in range(TRIES):
+        for attempt in range(TRIES):
+            backend = PREFERRED["news"] if attempt == 0 else "auto"
             try:
                 items = client.news(q, region=REGION, safesearch="moderate",
-                                    timelimit="w", max_results=MAX_RESULTS)
+                                    timelimit="w", max_results=MAX_RESULTS,
+                                    backend=backend)
             except Exception as error:
                 if note_failure(error, "news"):
                     return  # a real error such as being offline: do not repeat
@@ -81,10 +87,11 @@ def web_search(query: str, prefer: str = "news", alt_query: str = "") -> list:
 
     def run_web(q):
         attempts.append("web")
-        for _ in range(TRIES):
+        for attempt in range(TRIES):
+            backend = PREFERRED["web"] if attempt == 0 else "auto"
             try:
                 items = client.text(q, region=REGION, safesearch="moderate",
-                                    max_results=MAX_RESULTS)
+                                    max_results=MAX_RESULTS, backend=backend)
             except Exception as error:
                 if note_failure(error, "web"):
                     return

@@ -2,6 +2,7 @@ import ast
 import json
 import operator
 import re
+import time
 from datetime import datetime, timedelta
 from difflib import get_close_matches
 from typing import TypedDict
@@ -19,6 +20,11 @@ from web_tools import get_weather_report
 
 llm = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0)
 llm_json = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0, format="json")
+
+CHAT_MAX_TOKENS = 300  # about 200 words: enough to talk, short enough to say aloud
+llm_chat = ChatOllama(
+    model="qwen3:8b", reasoning=False, temperature=0, num_predict=CHAT_MAX_TOKENS
+)
 
 ACTION_PHRASES = {
     "on": "turn on",
@@ -186,8 +192,22 @@ def supervisor(state: State) -> dict:
 
 
 # ---------- workers ----------
+def trim_to_sentence(text: str) -> str:
+    """If an answer was cut off at the length limit, end it at the last full sentence."""
+    text = text.strip()
+    cut = max(text.rfind("."), text.rfind("!"), text.rfind("?"))
+    if cut >= len(text) * 0.4:
+        return text[: cut + 1]
+    return text
+
+
 def chat_worker(state: State) -> dict:
     parts = [persona_prompt(load_persona())]
+    parts.append(
+        "Answer in at most five short sentences, because the answer will be "
+        "spoken aloud. Reply in the same language the user wrote in. If the "
+        "topic is big, give the main points and offer to say more."
+    )
     facts = load_facts()
     if facts:
         known = "\n".join(f"- {fact}" for fact in facts)
@@ -196,8 +216,13 @@ def chat_worker(state: State) -> dict:
             "and never mention that you were given a list:\n" + known
         )
     parts.append(f"User: {state['question']}")
-    reply = llm.invoke("\n\n".join(parts))
-    return {"answer": reply.content.strip()}
+    started = time.time()
+    reply = llm_chat.invoke("\n\n".join(parts))
+    answer = reply.content.strip()
+    if reply.response_metadata.get("done_reason") == "length":
+        answer = trim_to_sentence(answer)
+    print(f"[chat worker] answered in {time.time() - started:.1f}s")
+    return {"answer": answer}
 
 
 def math_worker(state: State) -> dict:

@@ -21,7 +21,14 @@ USER_AGENT = (
 )
 STOPWORDS = {"news", "and", "the", "of", "in", "a", "for"}
 
-# Add or remove feeds here. 'kind' is a neutral description of the outlet.
+ESPORTS_WORDS = (
+    r"\b(esports?|league of legends|lol|worlds|lck|lec|lcs|valorant|cs2|"
+    r"counter-strike|dota|faker|t1|riot games|overwatch|rocket league)\b"
+)
+
+# Add or remove feeds here.
+# 'kind' is a neutral description of the outlet.
+# 'require' (optional) is a regex; only headlines that match it are kept.
 FEEDS = [
     {"name": "Al Jazeera English", "kind": "Qatar-based international broadcaster",
      "url": "https://www.aljazeera.com/xml/rss/all.xml",
@@ -41,9 +48,6 @@ FEEDS = [
     {"name": "Daily Maverick", "kind": "South African independent news site",
      "url": "https://www.dailymaverick.co.za/dmrss/",
      "topics": ["south african news", "politics"]},
-    {"name": "News24", "kind": "South African news site",
-     "url": "https://feeds.news24.com/articles/news24/TopStories/rss",
-     "topics": ["south african news"]},
     {"name": "MyBroadband", "kind": "South African technology news site",
      "url": "https://mybroadband.co.za/news/feed",
      "topics": ["south african news", "technology news", "energy and load shedding"]},
@@ -62,9 +66,13 @@ FEEDS = [
     {"name": "PC Gamer", "kind": "PC gaming news site",
      "url": "https://www.pcgamer.com/rss/",
      "topics": ["gaming"]},
-    {"name": "Dot Esports", "kind": "esports news site",
-     "url": "https://dotesports.com/feed",
+    {"name": "Esports Insider", "kind": "esports business and industry news site",
+     "url": "https://esportsinsider.com/feed",
      "topics": ["esports", "gaming"]},
+    {"name": "Dexerto", "kind": "gaming and internet culture news site",
+     "url": "https://www.dexerto.com/feed/",
+     "topics": ["esports"],
+     "require": ESPORTS_WORDS},
 ]
 
 
@@ -248,6 +256,7 @@ def collect_headlines(topics: list, blocked: list, per_feed: int = 3, total: int
 
     per_source = []
     for feed in chosen:
+        required = feed.get("require")
         fresh = []
         for item in results.get(feed["name"], []):
             if item["published"]:
@@ -255,6 +264,8 @@ def collect_headlines(topics: list, blocked: list, per_feed: int = 3, total: int
                 if when < cutoff:
                     continue
             if blocked_words & _words(item["title"]):
+                continue
+            if required and not re.search(required, f"{item['title']} {item['summary']}".lower()):
                 continue
             fresh.append(item)
         fresh.sort(key=lambda it: it["published"], reverse=True)

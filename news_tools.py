@@ -11,11 +11,14 @@ from email.utils import parsedate_to_datetime
 import requests
 
 CACHE_FILE = "news_cache.json"
-TIMEOUT = 8
+TIMEOUT = 12
 MAX_AGE_HOURS = 48
 CACHE_MAX_AGE_HOURS = 24
 MAX_BYTES = 3_000_000
-USER_AGENT = "Mozilla/5.0 (compatible; PersonalAssistantNews/1.0)"
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
 STOPWORDS = {"news", "and", "the", "of", "in", "a", "for"}
 
 # Add or remove feeds here. 'kind' is a neutral description of the outlet.
@@ -81,6 +84,11 @@ def topic_matches(a: str, b: str) -> bool:
 
 def all_topics() -> list:
     return sorted({tag for feed in FEEDS for tag in feed["topics"]})
+
+
+def has_feed(topic: str) -> bool:
+    """Does at least one news feed cover this topic?"""
+    return any(topic_matches(topic, tag) for feed in FEEDS for tag in feed["topics"])
 
 
 def match_topic_to_vocabulary(topic: str):
@@ -151,9 +159,17 @@ def parse_feed(content: bytes) -> list:
 
 
 def _fetch(feed: dict) -> list:
-    response = requests.get(feed["url"], headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
-    response.raise_for_status()
-    return parse_feed(response.content[:MAX_BYTES])
+    last_error = None
+    for _ in range(2):  # one retry, since a single timeout is common
+        try:
+            response = requests.get(
+                feed["url"], headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT
+            )
+            response.raise_for_status()
+            return parse_feed(response.content[:MAX_BYTES])
+        except Exception as error:
+            last_error = error
+    raise last_error
 
 
 # ---------- cache ----------
@@ -201,6 +217,7 @@ def load_feeds(feeds: list):
             cache[feed["url"]] = {"fetched": now.isoformat(), "items": items}
             results[name] = items
             continue
+        print(f"[news] {name} failed: {str(error)[:80]}")
         saved = cache.get(feed["url"])
         if saved:
             age = now - datetime.fromisoformat(saved["fetched"])

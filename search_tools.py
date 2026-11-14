@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 MAX_RESULTS = 6
 BODY_CHARS = 240
 TIMEOUT = 10
+REGION = "us-en"  # must look like 'us-en': some engines use the part after the dash as a language code
 
 
 def _domain(url: str) -> str:
@@ -20,9 +21,9 @@ def _clean_source(source: str, url: str) -> str:
 def web_search(query: str, prefer: str = "news") -> list:
     """Search the web. Returns results as dicts: title, body, url, source, date.
 
-    prefer="news" tries news first (for recent events); prefer="web" tries the
-    normal web first (for prices, facts and how-tos). The other kind is used only
-    when the first gives too few results.
+    prefer="news" tries news first (for recent events) and adds normal web results
+    when there are too few; prefer="web" uses the normal web only (for prices,
+    facts and how-tos), because news results are the wrong kind of answer for those.
 
     Raises ImportError if the ddgs package is missing, and RuntimeError when
     every search failed (usually because the computer is offline).
@@ -32,6 +33,7 @@ def web_search(query: str, prefer: str = "news") -> list:
     results = []
     seen = set()
     client = DDGS(timeout=TIMEOUT)
+    attempts = []
     failures = []
 
     def add(url, title, body, date="", source=""):
@@ -49,8 +51,9 @@ def web_search(query: str, prefer: str = "news") -> list:
         })
 
     def run_news():
+        attempts.append("news")
         try:
-            for item in client.news(query, region="wt-wt", safesearch="moderate",
+            for item in client.news(query, region=REGION, safesearch="moderate",
                                     timelimit="w", max_results=MAX_RESULTS):
                 add(item.get("url"), item.get("title"), item.get("body"),
                     item.get("date", ""), item.get("source", ""))
@@ -59,8 +62,9 @@ def web_search(query: str, prefer: str = "news") -> list:
             print(f"[search] news search failed: {str(error)[:80]}")
 
     def run_web():
+        attempts.append("web")
         try:
-            for item in client.text(query, region="wt-wt", safesearch="moderate",
+            for item in client.text(query, region=REGION, safesearch="moderate",
                                     max_results=MAX_RESULTS):
                 add(item.get("href"), item.get("title"), item.get("body"))
         except Exception as error:
@@ -69,13 +73,11 @@ def web_search(query: str, prefer: str = "news") -> list:
 
     if prefer == "web":
         run_web()
-        if len(results) < 3:
-            run_news()
     else:
         run_news()
         if len(results) < 4:
             run_web()
 
-    if not results and len(failures) >= 2:
+    if not results and failures and len(failures) == len(attempts):
         raise RuntimeError("all searches failed")
     return results[:MAX_RESULTS]

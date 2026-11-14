@@ -11,6 +11,14 @@ import numpy as np
 import sounddevice as sd
 
 from devices import execute
+from interests import (
+    add_topic,
+    block_topic,
+    clear_interests,
+    describe_interests,
+    remove_topic,
+    unblock_topic,
+)
 from memory import add_fact, forget_fact, load_facts
 from permissions import LEVELS, load_permissions, needs_typed_confirmation, set_level
 from persona import load_persona, save_persona
@@ -349,6 +357,49 @@ def handle_location_command(text: str):
     return f"Okay, I will use {describe_place(place)} for the weather."
 
 
+def handle_interest_command(text: str):
+    lowered = text.lower().strip(" .!?")
+
+    if lowered in (
+        "interests",
+        "my interests",
+        "what are my interests",
+        "what do you know about my interests",
+    ):
+        return describe_interests()
+
+    match = re.match(r"^(?:i'm|i am) not interested in (.+)$", lowered)
+    if match:
+        return block_topic(match.group(1))
+
+    match = re.match(r"^(?:i'm|i am) interested in (.+)$", lowered)
+    if match:
+        return add_topic(match.group(1))
+
+    if not lowered.startswith("interest:"):
+        return None
+
+    body = lowered[len("interest:"):].strip()
+
+    if body == "clear":
+        if confirm("clear interests"):
+            clear_interests()
+            return "Okay, I cleared everything I knew about your interests."
+        return "Okay, I kept them."
+    if body.startswith("remove "):
+        return remove_topic(body[len("remove "):])
+    if body.startswith("unblock "):
+        return unblock_topic(body[len("unblock "):])
+    if body.startswith("block "):
+        return block_topic(body[len("block "):])
+
+    match = re.match(r"^(.+?)\s*=\s*([0-9]*\.?[0-9]+)$", body)
+    if match:
+        return add_topic(match.group(1), float(match.group(2)))
+
+    return add_topic(body)
+
+
 def handle_permission_command(text: str):
     lowered = text.lower().strip()
 
@@ -416,6 +467,7 @@ def process_request(question: str) -> bool:
     handlers = (
         handle_persona_command,
         handle_location_command,
+        handle_interest_command,
         handle_permission_command,
         handle_memory_command,
     )
@@ -454,6 +506,7 @@ def main() -> None:
     print(f"{PERSONA['name']} is ready.")
     print("Type a request | Enter on an empty line = talk once | hands-free = always listening")
     print("Memory:      remember: ...  |  memories  |  forget N")
+    print("Interests:   interests  |  interest: security news  |  interest: block sports")
     print("Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower")
     print("Location:    location: Parys, South Africa")
     print("Permissions: devices  |  permission: lounge tv = ask")

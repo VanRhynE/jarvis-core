@@ -12,7 +12,6 @@ from news_tools import (
 llm_json = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0, format="json")
 
 MAX_ITEMS = 5
-MAX_VIDEOS = 2
 
 
 def _variants(name: str) -> set:
@@ -42,10 +41,11 @@ def requested_topic(question: str):
     return match_topic_to_vocabulary(topic)
 
 
-def pick_items(headlines: list, videos: list):
-    """Choose up to MAX_ITEMS in total, with a few videos mixed in."""
-    n_videos = min(len(videos), max(MAX_VIDEOS, MAX_ITEMS - len(headlines)))
-    outlets = headlines[:MAX_ITEMS - n_videos]
+def pick_items(headlines: list, videos: list, limit: int = MAX_ITEMS):
+    """Choose up to `limit` items in total, with a few videos mixed in."""
+    max_videos = 2 if limit >= 4 else 1
+    n_videos = min(len(videos), max(max_videos, limit - len(headlines)))
+    outlets = headlines[:max(limit - n_videos, 0)]
     return outlets, videos[:n_videos]
 
 
@@ -102,6 +102,7 @@ def video_sentence(item: dict) -> str:
 def news_worker(state: dict) -> dict:
     """Reads headlines and video titles. All of it is untrusted text; this worker cannot act."""
     question = state["question"]
+    limit = int(state.get("limit") or MAX_ITEMS)
     lowered = question.lower()
 
     if re.search(r"\bfeeds?\b", lowered) and re.search(r"\b(test|check|status|working|sources)\b", lowered):
@@ -142,7 +143,7 @@ def news_worker(state: dict) -> dict:
             "pending": {},
         }
 
-    outlets, picked_videos = pick_items(headlines, videos)
+    outlets, picked_videos = pick_items(headlines, videos, limit)
     rewritten = rewrite_outlet_items(outlets)
 
     sentences = [

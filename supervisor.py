@@ -2,6 +2,7 @@ import ast
 import json
 import operator
 import re
+from datetime import datetime, timedelta
 from difflib import get_close_matches
 from typing import TypedDict
 
@@ -25,6 +26,16 @@ ACTION_PHRASES = {
     "unlock": "unlock",
     "status": "check",
 }
+
+WEATHER_CACHE = "weather_cache.json"
+WEATHER_CACHE_HOURS = 12
+
+BRIEFING_PATTERN = re.compile(
+    r"^\s*(good\s+(morning|afternoon|evening)\b"
+    r"|brief\s+me\b"
+    r"|(give me |run |start )?(my |the )?(daily |morning |evening )?briefing\b)",
+    re.IGNORECASE,
+)
 
 
 class State(TypedDict):
@@ -84,8 +95,52 @@ def number_in_words(value) -> str:
     return f"{value:,}"
 
 
+# ---------- weather memory, so an offline forecast still works ----------
+def _place_key(place) -> str:
+    return json.dumps(place, sort_keys=True, ensure_ascii=False)
+
+
+def _save_weather(place, report) -> None:
+    entry = {
+        "place": _place_key(place),
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "report": report,
+    }
+    try:
+        with open(WEATHER_CACHE, "w", encoding="utf-8") as f:
+            json.dump(entry, f, ensure_ascii=False)
+    except OSError:
+        pass
+
+
+def _load_cached_weather(place):
+    try:
+        with open(WEATHER_CACHE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("place") != _place_key(place):
+            return None
+        age = datetime.now() - datetime.fromisoformat(data["time"])
+        report = data["report"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if age > timedelta(hours=WEATHER_CACHE_HOURS):
+        return None
+    return report, age
+
+
+def _age_text(age: timedelta) -> str:
+    hours = int(age.total_seconds() // 3600)
+    if hours < 1:
+        return "less than an hour"
+    return "1 hour" if hours == 1 else f"{hours} hours"
+
+
 # ---------- supervisor ----------
 def supervisor(state: State) -> dict:
+    if BRIEFING_PATTERN.match(state["question"]):
+        print("[supervisor] routed to: briefing")
+        return {"route": "briefing"}
+
     prompt = (
         "Decide which worker should handle the request.\n"
         "Reply with exactly one word:\n"
@@ -95,6 +150,7 @@ def supervisor(state: State) -> dict:
         "- weather: asks about the weather, temperature, rain or a forecast\n"
         "- news: asks for news, headlines, or what is happening in the world, "
         "a country or a topic (also checking the news feeds)\n"
+        "- briefing: asks for a daily or morning briefing, or a summary of the day\n"
         "- chat: anything else\n\n"
         f"Request: {state['question']}"
     )
@@ -105,6 +161,8 @@ def supervisor(state: State) -> dict:
         route = "home"
     elif "weather" in word:
         route = "weather"
+    elif "briefing" in word:
+        route = "briefing"
     elif "news" in word:
         route = "news"
     else:
@@ -198,23 +256,55 @@ def weather_worker(state: State) -> dict:
             "answer": "I don't know where you are yet. Tell me with: location: your town",
             "pending": {},
         }
+
+    note = ""
     try:
         report = get_weather_report(place)
+        _save_weather(place, report)
     except Exception as error:
         print(f"[weather worker] failed: {error}")
-        return {
-            "answer": "I couldn't reach the weather service, so I can't give you a current forecast. I may be offline.",
-            "pending": {},
-        }
+        cached = _load_cached_weather(place)
+        if cached is None:
+            return {
+                "answer": "I couldn't reach the weather service, and I have no recent forecast saved. I may be offline.",
+                "pending": {},
+            }
+        report, age = cached
+        note = (
+            f"\n\nThis forecast was saved {_age_text(age)} ago because the weather "
+            "service could not be reached. Say so briefly, and say that it may be out of date."
+        )
+        print(f"[weather worker] using saved forecast from {_age_text(age)} ago")
+
     prompt = (
         persona_prompt(persona)
         + "\n\nUsing ONLY the weather data below, answer the user's question in "
         "one to three short sentences that are easy to say aloud. Use degrees "
         "Celsius. If the data does not cover what they ask, say so.\n\n"
-        f"{report}\n\nUser: {state['question']}"
+        f"{report}{note}\n\nUser: {state['question']}"
     )
     reply = llm.invoke(prompt)
     return {"answer": reply.content.strip(), "pending": {}}
+
+
+def briefing_worker(state: State) -> dict:
+    """Greeting, weather and a short news summary. It only reads; it cannot act."""
+    now = datetime.now()
+    if now.hour < 12:
+        greeting = "Good morning"
+    elif now.hour < 18:
+        greeting = "Good afternoon"
+    else:
+        greeting = "Good evening"
+    parts = [f"{greeting}. It's {now:%A}, {now.day} {now:%B}."]
+
+    weather = weather_worker({"question": "What is the weather like today, and will it rain?"})
+    parts.append(weather["answer"])
+
+    news = news_worker({"question": "What's the news?", "limit": 3})
+    parts.append("Here's the news.\n\n" + news["answer"])
+
+    return {"answer": "\n\n".join(parts), "pending": {}}
 
 
 # ---------- graph ----------
@@ -225,6 +315,7 @@ graph.add_node("math", math_worker)
 graph.add_node("home", home_worker)
 graph.add_node("weather", weather_worker)
 graph.add_node("news", news_worker)
+graph.add_node("briefing", briefing_worker)
 
 graph.add_edge(START, "supervisor")
 graph.add_conditional_edges(
@@ -236,6 +327,7 @@ graph.add_conditional_edges(
         "home": "home",
         "weather": "weather",
         "news": "news",
+        "briefing": "briefing",
     },
 )
 graph.add_edge("chat", END)
@@ -243,5 +335,6 @@ graph.add_edge("math", END)
 graph.add_edge("home", END)
 graph.add_edge("weather", END)
 graph.add_edge("news", END)
+graph.add_edge("briefing", END)
 
 app = graph.compile()

@@ -1,0 +1,17 @@
+{
+  "comment": "Curated list of models the profile tool may recommend. Edit freely. 'tier' orders quality inside this list (higher is stronger). 'params_b' is billions of parameters, used only to estimate size when the Ollama registry cannot be reached. 'trusted' means it has been used widely enough to recommend automatically. Newer or unfamiliar models are tried with: python hardware_profile.py --inspect <tag>",
+  "settings": {
+    "min_tokens_per_second": 15,
+    "reserve_vram_gb": 1.5
+  },
+  "models": [
+    {"tag": "qwen3:1.7b", "params_b": 1.7, "tier": 1, "tools": true, "thinking": true, "trusted": true, "note": "very small, for weak machines"},
+    {"tag": "llama3.2:3b", "params_b": 3.2, "tier": 2, "tools": true, "thinking": false, "trusted": true, "note": "small and quick"},
+    {"tag": "qwen3:4b", "params_b": 4.0, "tier": 2, "tools": true, "thinking": true, "trusted": true, "note": "small, good for its size"},
+    {"tag": "qwen3:8b", "params_b": 8.2, "tier": 3, "tools": true, "thinking": true, "trusted": true, "note": "the current model, a good balance"},
+    {"tag": "llama3.1:8b", "params_b": 8.0, "tier": 3, "tools": true, "thinking": false, "trusted": true, "note": "an alternative at the same size"},
+    {"tag": "qwen3:14b", "params_b": 14.8, "tier": 4, "tools": true, "thinking": true, "trusted": true, "note": "noticeably stronger, needs more memory"},
+    {"tag": "qwen3:30b", "params_b": 30.5, "tier": 5, "tools": true, "thinking": true, "trusted": true, "note": "mixture of experts: big to store, quick per word"},
+    {"tag": "qwen3:32b", "params_b": 32.8, "tier": 5, "tools": true, "thinking": true, "trusted": true, "note": "strong, needs a large graphics card"}
+  ]
+}

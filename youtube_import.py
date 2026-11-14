@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 from langchain_ollama import ChatOllama
+from model_config import thinking_kwargs
 
 from channel_tools import CHANNELS_FILE
 from interests import add_topic, load_interests, remove_by_source
@@ -62,7 +63,7 @@ GUIDANCE = (
     "for channels whose main purpose is humour."
 )
 
-llm_json = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0, format="json")
+llm_json = ChatOllama(**thinking_kwargs(), format="json")
 
 
 # ---------- reading the export ----------

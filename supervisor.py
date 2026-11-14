@@ -12,19 +12,20 @@ from langgraph.graph import StateGraph, START, END
 
 from devices import ACTIONS, device_names, execute, valid_action
 from memory import load_facts
+from model_config import chat_max_tokens, thinking_kwargs
 from news_worker import news_worker
 from permissions import check
 from persona import load_persona, persona_prompt
 from search_worker import search_worker
 from web_tools import get_weather_report
 
-llm = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0)
-llm_json = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0, format="json")
+# The model name and its settings come from models.json (see model_config.py),
+# not from this file. Change them with hardware_profile.py or by editing that file.
+llm = ChatOllama(**thinking_kwargs())
+llm_json = ChatOllama(**thinking_kwargs(), format="json")
 
-CHAT_MAX_TOKENS = 300  # about 200 words: enough to talk, short enough to say aloud
-llm_chat = ChatOllama(
-    model="qwen3:8b", reasoning=False, temperature=0, num_predict=CHAT_MAX_TOKENS
-)
+CHAT_MAX_TOKENS = chat_max_tokens()  # about 200 words: enough to talk, short enough to say aloud
+llm_chat = ChatOllama(**thinking_kwargs(), num_predict=CHAT_MAX_TOKENS)
 
 ACTION_PHRASES = {
     "on": "turn on",

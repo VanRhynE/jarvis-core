@@ -2,6 +2,7 @@ import json
 import re
 
 from langchain_ollama import ChatOllama
+from model_config import thinking_kwargs
 
 from channel_tools import channel_headlines
 from interests import load_interests, top_topics
@@ -9,7 +10,7 @@ from news_tools import (
     FEEDS, all_topics, collect_headlines, has_feed, match_topic_to_vocabulary, test_feeds,
 )
 
-llm_json = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0, format="json")
+llm_json = ChatOllama(**thinking_kwargs(), format="json")
 
 MAX_ITEMS = 5
 

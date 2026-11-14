@@ -3,12 +3,13 @@ import re
 from datetime import datetime
 
 from langchain_ollama import ChatOllama
+from model_config import thinking_kwargs
 
 from persona import load_persona, persona_prompt
 from search_tools import web_search
 
-llm = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0)
-llm_json = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0, format="json")
+llm = ChatOllama(**thinking_kwargs())
+llm_json = ChatOllama(**thinking_kwargs(), format="json")
 
 MAX_SOURCES = 3
 EXPLICIT_SEARCH = re.compile(r"^\s*(search|look up|look it up|google|find out)\b", re.IGNORECASE)

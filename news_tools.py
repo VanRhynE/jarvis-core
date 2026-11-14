@@ -1,0 +1,274 @@
+import html
+import json
+import os
+import random
+import re
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+
+import requests
+
+CACHE_FILE = "news_cache.json"
+TIMEOUT = 8
+MAX_AGE_HOURS = 48
+CACHE_MAX_AGE_HOURS = 24
+MAX_BYTES = 3_000_000
+USER_AGENT = "Mozilla/5.0 (compatible; PersonalAssistantNews/1.0)"
+STOPWORDS = {"news", "and", "the", "of", "in", "a", "for"}
+
+# Add or remove feeds here. 'kind' is a neutral description of the outlet.
+FEEDS = [
+    {"name": "Al Jazeera English", "kind": "Qatar-based international broadcaster",
+     "url": "https://www.aljazeera.com/xml/rss/all.xml",
+     "topics": ["world news", "politics"]},
+    {"name": "BBC News", "kind": "UK public broadcaster",
+     "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+     "topics": ["world news"]},
+    {"name": "The Guardian", "kind": "UK newspaper",
+     "url": "https://www.theguardian.com/world/rss",
+     "topics": ["world news", "politics"]},
+    {"name": "Fox News", "kind": "US cable news channel",
+     "url": "https://moxie.foxnews.com/google-publisher/latest.xml",
+     "topics": ["us politics", "politics", "world news"]},
+    {"name": "NPR News", "kind": "US public radio",
+     "url": "https://feeds.npr.org/1001/rss.xml",
+     "topics": ["us politics", "politics", "world news"]},
+    {"name": "Daily Maverick", "kind": "South African independent news site",
+     "url": "https://www.dailymaverick.co.za/dmrss/",
+     "topics": ["south african news", "politics"]},
+    {"name": "News24", "kind": "South African news site",
+     "url": "https://feeds.news24.com/articles/news24/TopStories/rss",
+     "topics": ["south african news"]},
+    {"name": "MyBroadband", "kind": "South African technology news site",
+     "url": "https://mybroadband.co.za/news/feed",
+     "topics": ["south african news", "technology news", "energy and load shedding"]},
+    {"name": "BleepingComputer", "kind": "cybersecurity news site",
+     "url": "https://www.bleepingcomputer.com/feed/",
+     "topics": ["security and hacking", "technology news"]},
+    {"name": "Krebs on Security", "kind": "independent security journalist",
+     "url": "https://krebsonsecurity.com/feed/",
+     "topics": ["security and hacking"]},
+    {"name": "Space.com", "kind": "space news site",
+     "url": "https://www.space.com/feeds/all",
+     "topics": ["space", "science"]},
+    {"name": "Ars Technica", "kind": "technology news site",
+     "url": "https://feeds.arstechnica.com/arstechnica/index",
+     "topics": ["technology news", "science"]},
+    {"name": "PC Gamer", "kind": "PC gaming news site",
+     "url": "https://www.pcgamer.com/rss/",
+     "topics": ["gaming"]},
+    {"name": "Dot Esports", "kind": "esports news site",
+     "url": "https://dotesports.com/feed",
+     "topics": ["esports", "gaming"]},
+]
+
+
+# ---------- topic matching ----------
+def _words(text: str) -> set:
+    return {w for w in re.findall(r"[a-z]+", text.lower()) if w not in STOPWORDS}
+
+
+def topic_matches(a: str, b: str) -> bool:
+    a, b = a.lower().strip(), b.lower().strip()
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    return bool(_words(a) & _words(b))
+
+
+def all_topics() -> list:
+    return sorted({tag for feed in FEEDS for tag in feed["topics"]})
+
+
+def match_topic_to_vocabulary(topic: str):
+    topic = topic.lower().strip()
+    tags = all_topics()
+    if topic in tags:
+        return topic
+    for tag in tags:
+        if topic_matches(topic, tag):
+            return tag
+    return None
+
+
+# ---------- reading feeds ----------
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _child_text(node, names) -> str:
+    for child in node:
+        if _local(child.tag) in names and child.text and child.text.strip():
+            return child.text.strip()
+    return ""
+
+
+def _clean(text: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _parse_date(raw: str):
+    if not raw:
+        return None
+    try:
+        when = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        try:
+            when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc)
+
+
+def parse_feed(content: bytes) -> list:
+    if b"<!ENTITY" in content:
+        raise ValueError("feed contains unsafe XML entities")
+    root = ET.fromstring(content)
+    items = []
+    for node in root.iter():
+        if _local(node.tag) not in ("item", "entry"):
+            continue
+        title = _clean(_child_text(node, ("title",)))
+        if not title:
+            continue
+        summary = _clean(_child_text(node, ("description", "summary", "content")))
+        when = _parse_date(_child_text(node, ("pubdate", "published", "updated", "date")))
+        items.append({
+            "title": title[:200],
+            "summary": summary[:200],
+            "published": when.isoformat() if when else "",
+        })
+        if len(items) >= 25:
+            break
+    return items
+
+
+def _fetch(feed: dict) -> list:
+    response = requests.get(feed["url"], headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
+    response.raise_for_status()
+    return parse_feed(response.content[:MAX_BYTES])
+
+
+# ---------- cache ----------
+def _load_cache() -> dict:
+    if not os.path.exists(CACHE_FILE):
+        return {}
+    try:
+        with open(CACHE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_cache(cache: dict) -> None:
+    with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False)
+
+
+def _age_text(age: timedelta) -> str:
+    hours = int(age.total_seconds() // 3600)
+    if hours < 1:
+        return "less than an hour"
+    return "1 hour" if hours == 1 else f"{hours} hours"
+
+
+def load_feeds(feeds: list):
+    """Fetch feeds in parallel. Falls back to a saved copy when a feed is unreachable."""
+    cache = _load_cache()
+    results = {}
+    notes = []
+
+    def work(feed):
+        try:
+            return feed, _fetch(feed), None
+        except Exception as error:
+            return feed, None, error
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        outcomes = list(pool.map(work, feeds))
+
+    now = datetime.now(timezone.utc)
+    for feed, items, error in outcomes:
+        name = feed["name"]
+        if items is not None:
+            cache[feed["url"]] = {"fetched": now.isoformat(), "items": items}
+            results[name] = items
+            continue
+        saved = cache.get(feed["url"])
+        if saved:
+            age = now - datetime.fromisoformat(saved["fetched"])
+            if age <= timedelta(hours=CACHE_MAX_AGE_HOURS):
+                results[name] = saved["items"]
+                notes.append(f"{name} was unreachable, so I used a copy saved {_age_text(age)} ago")
+                continue
+        notes.append(f"{name} could not be reached")
+    _save_cache(cache)
+    return results, notes
+
+
+# ---------- choosing headlines ----------
+def collect_headlines(topics: list, blocked: list, per_feed: int = 3, total: int = 8):
+    chosen = [
+        feed for feed in FEEDS
+        if topics and any(topic_matches(t, tag) for t in topics for tag in feed["topics"])
+    ]
+    if not chosen:
+        chosen = [feed for feed in FEEDS if "world news" in feed["topics"]]
+
+    results, notes = load_feeds(chosen)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=MAX_AGE_HOURS)
+
+    blocked_words = set()
+    for topic in blocked:
+        blocked_words |= _words(topic)
+
+    per_source = []
+    for feed in chosen:
+        fresh = []
+        for item in results.get(feed["name"], []):
+            if item["published"]:
+                when = datetime.fromisoformat(item["published"])
+                if when < cutoff:
+                    continue
+            if blocked_words & _words(item["title"]):
+                continue
+            fresh.append(item)
+        fresh.sort(key=lambda it: it["published"], reverse=True)
+        per_source.append([
+            dict(item, source=feed["name"], kind=feed["kind"]) for item in fresh[:per_feed]
+        ])
+
+    random.shuffle(per_source)
+    headlines = []
+    while len(headlines) < total and any(per_source):
+        for queue_ in per_source:
+            if queue_ and len(headlines) < total:
+                headlines.append(queue_.pop(0))
+    return headlines, notes
+
+
+def test_feeds() -> str:
+    def work(feed):
+        try:
+            return feed, len(_fetch(feed)), None
+        except Exception as error:
+            return feed, 0, str(error)[:60]
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        outcomes = list(pool.map(work, FEEDS))
+
+    working = [(f, n) for f, n, e in outcomes if e is None]
+    broken = [(f, e) for f, n, e in outcomes if e is not None]
+    lines = [f"{len(working)} of {len(FEEDS)} news feeds are working."]
+    for feed, count in working:
+        lines.append(f"OK: {feed['name']} ({count} items)")
+    for feed, reason in broken:
+        lines.append(f"Not working: {feed['name']} ({reason})")
+    return "\n".join(lines)

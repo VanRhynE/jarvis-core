@@ -56,6 +56,8 @@ class State(TypedDict):
     route: str
     answer: str
     pending: dict
+    history: list   # the last few messages of this conversation (see session.py)
+    evidence: list  # what the worker used, for the request record (see records.py)
 
 
 # ---------- safe calculator tool ----------
@@ -148,6 +150,31 @@ def _age_text(age: timedelta) -> str:
     return "1 hour" if hours == 1 else f"{hours} hours"
 
 
+# ---------- conversation helpers ----------
+FOLLOW_UP_MAX_WORDS = 6  # a short request after another one is probably a follow-up
+
+
+def format_history(history, assistant_name: str) -> str:
+    """The recent messages as plain lines for a prompt. Empty if there are none."""
+    lines = []
+    for message in history or []:
+        who = "User" if message.get("role") == "user" else assistant_name
+        lines.append(f"{who}: {message.get('content', '')}")
+    return "\n".join(lines)
+
+
+def previous_request(history):
+    """(text, route) of the latest user message and the worker that handled it."""
+    messages = history or []
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i].get("role") == "user":
+            route = ""
+            if i + 1 < len(messages):
+                route = messages[i + 1].get("route", "")
+            return messages[i].get("content", ""), route
+    return None
+
+
 # ---------- supervisor ----------
 def supervisor(state: State) -> dict:
     if BRIEFING_PATTERN.match(state["question"]):
@@ -171,8 +198,15 @@ def supervisor(state: State) -> dict:
         "such as a match result, a score, a price, a release date, or who won or "
         "said something recently\n"
         "- chat: anything else\n\n"
-        f"Request: {state['question']}"
     )
+    previous = previous_request(state.get("history"))
+    if previous and previous[1] and len(state["question"].split()) <= FOLLOW_UP_MAX_WORDS:
+        prompt += (
+            f"The user's previous request was: \"{previous[0][:200]}\" "
+            f"(handled by the {previous[1]} worker). If the new request is a short "
+            "follow-up to it, choose the same worker. Otherwise ignore this.\n\n"
+        )
+    prompt += f"Request: {state['question']}"
     word = llm.invoke(prompt).content.strip().lower()
     if "math" in word:
         route = "math"
@@ -216,6 +250,12 @@ def chat_worker(state: State) -> dict:
             "Things you know about the user. Use them only when relevant, "
             "and never mention that you were given a list:\n" + known
         )
+    earlier = format_history(state.get("history"), load_persona().get("name", "Assistant"))
+    if earlier:
+        parts.append(
+            "The conversation so far (the user's new message follows it; "
+            "answer that message, and use the conversation only when it helps):\n" + earlier
+        )
     parts.append(f"User: {state['question']}")
     started = time.time()
     reply = llm_chat.invoke("\n\n".join(parts))
@@ -223,7 +263,8 @@ def chat_worker(state: State) -> dict:
     if reply.response_metadata.get("done_reason") == "length":
         answer = trim_to_sentence(answer)
     print(f"[chat worker] answered in {time.time() - started:.1f}s")
-    return {"answer": answer}
+    evidence = [{"kind": "memory", "facts_given": len(facts)}] if facts else []
+    return {"answer": answer, "evidence": evidence}
 
 
 def math_worker(state: State) -> dict:
@@ -239,9 +280,15 @@ def math_worker(state: State) -> dict:
     try:
         result = calculate(expression)
         spoken = expression_in_words(expression)
-        return {"answer": f"{spoken} is {number_in_words(result)}."}
+        return {
+            "answer": f"{spoken} is {number_in_words(result)}.",
+            "evidence": [{"kind": "calculation", "expression": expression, "result": result}],
+        }
     except Exception as error:
-        return {"answer": f"I could not calculate that safely ({error})."}
+        return {
+            "answer": f"I could not calculate that safely ({error}).",
+            "evidence": [{"kind": "calculation", "expression": expression, "error": str(error)}],
+        }
 
 
 def home_worker(state: State) -> dict:
@@ -269,22 +316,32 @@ def home_worker(state: State) -> dict:
     print(f"[home worker] proposed: device={device!r} action={action!r}")
 
     if not device or not valid_action(device, action):
-        return {"answer": "I don't know a device or action that matches that.", "pending": {}}
+        return {
+            "answer": "I don't know a device or action that matches that.",
+            "pending": {},
+            "evidence": [{"kind": "device", "proposed": {"device": device, "action": action}, "verdict": "no match"}],
+        }
 
     verdict = check(device, action)
     print(f"[permission gate] {verdict}")
+    proposal = {"kind": "device", "proposed": {"device": device, "action": action}, "verdict": verdict}
 
     if verdict == "deny":
-        return {"answer": f"I'm not allowed to do that with the {device}.", "pending": {}}
+        return {"answer": f"I'm not allowed to do that with the {device}.", "pending": {}, "evidence": [proposal]}
     if verdict == "unknown":
-        return {"answer": f"I don't have permission settings for the {device}.", "pending": {}}
+        return {
+            "answer": f"I don't have permission settings for the {device}.",
+            "pending": {},
+            "evidence": [proposal],
+        }
     if verdict == "ask":
         phrase = ACTION_PHRASES.get(action, action)
         return {
             "answer": f"Do you want me to {phrase} the {device}?",
             "pending": {"device": device, "action": action},
+            "evidence": [proposal],
         }
-    return {"answer": execute(device, action), "pending": {}}
+    return {"answer": execute(device, action), "pending": {}, "evidence": [proposal]}
 
 
 def weather_worker(state: State) -> dict:
@@ -295,9 +352,11 @@ def weather_worker(state: State) -> dict:
         return {
             "answer": "I don't know where you are yet. Tell me with: location: your town",
             "pending": {},
+            "evidence": [{"kind": "weather", "problem": "no location set"}],
         }
 
     note = ""
+    from_cache = False
     try:
         report = get_weather_report(place)
         _save_weather(place, report)
@@ -308,8 +367,10 @@ def weather_worker(state: State) -> dict:
             return {
                 "answer": "I couldn't reach the weather service, and I have no recent forecast saved. I may be offline.",
                 "pending": {},
+                "evidence": [{"kind": "weather", "problem": "service unreachable, nothing saved"}],
             }
         report, age = cached
+        from_cache = True
         note = (
             f"\n\nThis forecast was saved {_age_text(age)} ago because the weather "
             "service could not be reached. Say so briefly, and say that it may be out of date."
@@ -324,7 +385,11 @@ def weather_worker(state: State) -> dict:
         f"{report}{note}\n\nUser: {state['question']}"
     )
     reply = llm.invoke(prompt)
-    return {"answer": reply.content.strip(), "pending": {}}
+    return {
+        "answer": reply.content.strip(),
+        "pending": {},
+        "evidence": [{"kind": "weather", "place": place, "report": report, "from_saved_copy": from_cache}],
+    }
 
 
 def briefing_worker(state: State) -> dict:
@@ -344,7 +409,8 @@ def briefing_worker(state: State) -> dict:
     news = news_worker({"question": "What's the news?", "limit": 3})
     parts.append("Here's the news.\n\n" + news["answer"])
 
-    return {"answer": "\n\n".join(parts), "pending": {}}
+    evidence = list(weather.get("evidence", [])) + list(news.get("evidence", []))
+    return {"answer": "\n\n".join(parts), "pending": {}, "evidence": evidence}
 
 
 # ---------- graph ----------

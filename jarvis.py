@@ -10,6 +10,9 @@ from datetime import datetime
 import numpy as np
 import sounddevice as sd
 
+import records
+import session
+import startup_check
 from devices import execute
 from edge_import import learn_from_edge
 from interests import (
@@ -21,7 +24,8 @@ from interests import (
     remove_topic,
     unblock_topic,
 )
-from memory import add_fact, forget_fact, load_facts
+from memory import handle_command as handle_memory_text
+from model_config import role
 from permissions import LEVELS, load_permissions, needs_typed_confirmation, set_level
 from persona import load_persona, save_persona
 from supervisor import app
@@ -40,6 +44,7 @@ NO_WORDS = {"no", "not", "don't", "cancel", "stop", "nope"}
 KOKORO_NAME = re.compile(r"^[ab][fm]_\w+$")
 
 STATE = {"voice": True}
+CONVERSATION = session.Conversation()
 VOICE_CTX = {"q": None, "threshold": None}  # set while hands-free is running
 PERSONA = load_persona()
 VOICE = get_voice(PERSONA)
@@ -447,31 +452,11 @@ def handle_permission_command(text: str):
 
 
 def handle_memory_command(text: str):
-    lowered = text.lower()
+    return handle_memory_text(text)
 
-    if lowered.startswith("remember:"):
-        fact = text[len("remember:"):].strip()
-        if not fact:
-            return "Nothing to remember. Write it after 'remember:'."
-        add_fact(fact)
-        return f"Got it. I will remember: {fact}"
 
-    if lowered == "memories":
-        facts = load_facts()
-        if not facts:
-            return "I don't remember anything yet."
-        return "\n".join(f"{i}. {fact}" for i, fact in enumerate(facts, 1))
-
-    if lowered.startswith("forget "):
-        number = lowered[len("forget "):].strip()
-        if number.isdigit():
-            removed = forget_fact(int(number))
-            if removed is None:
-                return "There is no memory with that number."
-            return f"Forgotten: {removed}"
-        return "Use 'forget 2' with the number from 'memories'."
-
-    return None
+def handle_session_command(text: str):
+    return session.handle_command(text, CONVERSATION)
 
 
 # ---------- one request, from any input method ----------
@@ -493,6 +478,14 @@ def process_request(question: str) -> bool:
         speak("Voice is on.")
         return False
 
+    # These look back at the conversation and are not requests themselves.
+    reply = handle_session_command(question)
+    if reply is not None:
+        print(f"\n{name}: {reply}")
+        if STATE["voice"] and not reply.startswith("Request "):
+            speak(reply)
+        return False
+
     handlers = (
         handle_persona_command,
         handle_location_command,
@@ -505,13 +498,57 @@ def process_request(question: str) -> bool:
         if reply is not None:
             print(f"\n{PERSONA['name']}: {reply}")
             log_event(question, "settings", reply)
+            record = records.new_record(question, "settings", reply, 0)
+            records.save(record)
+            CONVERSATION.last_id = record["id"]
             if STATE["voice"]:
                 speak(reply)
             return False
 
-    result = app.invoke({"question": question})
+    started = time.time()
+    failure = None
+    result = None
+    with records.capture() as worker_log:
+        try:
+            result = app.invoke({"question": question, "history": CONVERSATION.recent()})
+        except Exception as error:
+            failure = f"{type(error).__name__}: {error}"
+    seconds = time.time() - started
+
+    if result is None:
+        answer = (
+            "Something went wrong while I was working on that "
+            f"({failure[:160]}).\n"
+            "What to do:\n"
+            "  1. Check that Ollama is running: open a new window and run  ollama list\n"
+            "  2. Ask me again.\n"
+            "  3. If it keeps happening, run  python hardware_profile.py  to check the model.\n"
+            "Say 'details' to see what I recorded."
+        )
+        print(f"\n{name}: {answer}")
+        record = records.new_record(
+            question, "error", answer, seconds, role("thinking")["model"], log=worker_log, error=failure
+        )
+        records.save(record)
+        CONVERSATION.last_id = record["id"]
+        if STATE["voice"]:
+            speak("Something went wrong. I wrote down what to check.")
+        return False
+
     print(f"\n{name}: {result['answer']}")
     log_event(question, result["route"], result["answer"])
+    record = records.new_record(
+        question,
+        result["route"],
+        result["answer"],
+        seconds,
+        role("thinking")["model"],
+        evidence=result.get("evidence"),
+        log=worker_log,
+    )
+    records.save(record)
+    CONVERSATION.last_id = record["id"]
+    CONVERSATION.add(question, result["answer"], result["route"])
     if STATE["voice"]:
         speak(result["answer"])
 
@@ -532,9 +569,13 @@ def process_request(question: str) -> bool:
 
 
 def main() -> None:
+    notes = startup_check.run()
     print(f"{PERSONA['name']} is ready.")
+    for line in notes:
+        print(line)
     print("Type a request | Enter on an empty line = talk once | hands-free = always listening")
-    print("Memory:      remember: ...  |  memories  |  forget N")
+    print("Memory:      remember: ...  |  remember that ...  |  memories  |  forget N")
+    print("Review:      details  |  mark good  |  mark wrong: what should have happened  |  new conversation")
     print("Interests:   interests  |  interest: security news  |  interest: remove comedy")
     print("Learning:    learn from youtube  |  learn from edge  |  forget youtube  |  forget edge")
     print("Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower")

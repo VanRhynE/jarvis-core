@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.onnx
+*.onnx.json
+*.bin
+*.wav
+.env
+memory.json
+persona.json
+permissions.json
+devices_state.json
+activity_log.jsonl

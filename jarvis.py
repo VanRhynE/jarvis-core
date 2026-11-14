@@ -1,0 +1,480 @@
+import collections
+import difflib
+import json
+import os
+import queue
+import re
+import time
+from datetime import datetime
+
+import numpy as np
+import sounddevice as sd
+
+from devices import execute
+from memory import add_fact, forget_fact, load_facts
+from permissions import LEVELS, load_permissions, needs_typed_confirmation, set_level
+from persona import load_persona, save_persona
+from supervisor import app
+from voices import get_voice, say
+from web_tools import describe_place, find_place
+
+LOG_FILE = "activity_log.jsonl"
+SAMPLE_RATE = 16000
+BLOCK = 512  # about 32 ms of audio
+GREETINGS = ("hey", "hi", "ok", "okay", "hello")
+FILLERS = {"uh", "um", "uhh", "umm", "please", "hey", "ok", "okay"}
+STOP_PHRASES = ("stop listening", "go to sleep", "stop")
+YES_WORDS = {"yes", "yeah", "yep", "sure", "confirm", "okay", "ok"}
+NO_WORDS = {"no", "not", "don't", "cancel", "stop", "nope"}
+KOKORO_NAME = re.compile(r"^[ab][fm]_\w+$")
+
+STATE = {"voice": True}
+VOICE_CTX = {"q": None, "threshold": None}  # set while hands-free is running
+PERSONA = load_persona()
+VOICE = get_voice(PERSONA)
+_whisper = None
+
+
+def wake_word() -> str:
+    return PERSONA["name"].split()[0].lower()
+
+
+# ---------- logging ----------
+def log_event(question: str, route: str, answer: str) -> None:
+    entry = {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "question": question,
+        "worker": route,
+        "answer": answer,
+    }
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+# ---------- speech out ----------
+def speak(text: str) -> None:
+    say(VOICE, text)
+
+
+# ---------- speech in ----------
+def get_whisper():
+    global _whisper
+    if _whisper is None:
+        print("(loading speech model...)")
+        from faster_whisper import WhisperModel
+
+        _whisper = WhisperModel("small", device="cpu", compute_type="int8")
+    return _whisper
+
+
+def transcribe(audio: np.ndarray) -> str:
+    name = PERSONA["name"]
+    segments, _ = get_whisper().transcribe(
+        audio,
+        language="en",
+        vad_filter=True,
+        initial_prompt=f"{name}, hey {name}.",
+    )
+    return " ".join(segment.text.strip() for segment in segments).strip()
+
+
+def listen() -> str:
+    """Press-to-talk: the caller waits for Enter to start, Enter stops here."""
+    frames = []
+
+    def callback(indata, frame_count, time_info, status):
+        frames.append(indata.copy())
+
+    try:
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=callback
+        ):
+            input("Listening... speak, then press Enter to stop.")
+    except Exception as error:
+        print(f"(microphone problem: {error})")
+        return ""
+
+    if not frames:
+        return ""
+    audio = np.concatenate(frames).flatten()
+    if audio.size < SAMPLE_RATE // 2:
+        return ""
+    return transcribe(audio)
+
+
+# ---------- hands-free ----------
+def flush(q: "queue.Queue") -> None:
+    while not q.empty():
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            break
+
+
+def calibrate(q: "queue.Queue") -> float:
+    print("(measuring background noise, stay quiet for a second...)")
+    levels = []
+    end = time.time() + 1.2
+    while time.time() < end:
+        try:
+            block = q.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        levels.append(float(np.sqrt(np.mean(block ** 2))))
+    ambient = float(np.mean(levels)) if levels else 0.005
+    return max(0.012, ambient * 3)
+
+
+def capture_utterance(q: "queue.Queue", threshold: float, max_wait=None):
+    """Collect one spoken phrase. Returns None if nobody spoke within max_wait."""
+    preroll = collections.deque(maxlen=10)
+    frames = []
+    started = False
+    silent_blocks = 0
+    begin = time.time()
+
+    while True:
+        try:
+            block = q.get(timeout=0.5)
+        except queue.Empty:
+            if max_wait and not started and time.time() - begin > max_wait:
+                return None
+            continue
+
+        level = float(np.sqrt(np.mean(block ** 2)))
+
+        if not started:
+            preroll.append(block)
+            if level > threshold:
+                started = True
+                frames = list(preroll)
+                silent_blocks = 0
+            elif max_wait and time.time() - begin > max_wait:
+                return None
+        else:
+            frames.append(block)
+            silent_blocks = silent_blocks + 1 if level < threshold else 0
+            if silent_blocks >= 25 or len(frames) >= 470:  # 0.8 s quiet or 15 s max
+                break
+
+    audio = np.concatenate(frames).flatten()
+    if audio.size < int(SAMPLE_RATE * 0.4):
+        return np.array([], dtype=np.float32)
+    return audio
+
+
+def strip_wake_word(text: str):
+    """Return the request after the wake word, '' if only the wake word, None if absent."""
+    target = wake_word()
+    matches = list(re.finditer(r"[A-Za-z']+", text))
+    for i, match in enumerate(matches[:3]):
+        ratio = difflib.SequenceMatcher(None, match.group().lower(), target).ratio()
+        if ratio < 0.75:
+            continue
+        if i > 0 and matches[i - 1].group().lower() not in GREETINGS:
+            continue
+        return text[match.end():].lstrip(" ,.!?:;-").strip()
+    return None
+
+
+def normalize_command(command: str) -> str:
+    """Lowercase, drop punctuation, fillers and a repeated wake word."""
+    cleaned = re.sub(r"[^\w\s']", " ", command.lower())
+    target = wake_word()
+    words = [w for w in cleaned.split() if w not in FILLERS and w != target]
+    return " ".join(words)
+
+
+def hands_free() -> None:
+    STATE["voice"] = True
+    get_whisper()
+    q: "queue.Queue" = queue.Queue()
+
+    def callback(indata, frame_count, time_info, status):
+        q.put(indata[:, 0].copy())
+
+    try:
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=BLOCK,
+            callback=callback,
+        ):
+            threshold = calibrate(q)
+            VOICE_CTX["q"] = q
+            VOICE_CTX["threshold"] = threshold
+            name = PERSONA["name"]
+            print(f"(ready, volume threshold {threshold:.3f})")
+            print(f"Say '{name}, ...' to talk. Say '{name}, stop listening' or press Ctrl+C to leave.")
+            speak("I'm listening.")
+            flush(q)
+
+            while True:
+                audio = capture_utterance(q, threshold)
+                if audio is None or audio.size == 0:
+                    continue
+                text = transcribe(audio)
+                if not text:
+                    continue
+                print(f"(heard: {text})")
+
+                command = strip_wake_word(text)
+                if command is None:
+                    continue  # not addressed to the assistant, ignore
+
+                if command == "":
+                    speak("Yes?")
+                    flush(q)
+                    audio = capture_utterance(q, threshold, max_wait=6)
+                    if audio is None or audio.size == 0:
+                        continue
+                    command = transcribe(audio)
+                    if not command:
+                        continue
+
+                print(f"You said: {command}")
+                if normalize_command(command) in STOP_PHRASES:
+                    speak("Okay, I stopped listening.")
+                    return
+
+                process_request(command)
+                flush(q)
+    except KeyboardInterrupt:
+        print("\n(hands-free stopped)")
+    except Exception as error:
+        print(f"(microphone problem: {error})")
+    finally:
+        VOICE_CTX["q"] = None
+        VOICE_CTX["threshold"] = None
+
+
+# ---------- approval gate ----------
+def confirm(action: str) -> bool:
+    """Ask the person to approve. Sensitive actions need the keyboard, never voice alone."""
+    typed_only = needs_typed_confirmation(action)
+    q = VOICE_CTX["q"]
+
+    if q is not None and not typed_only:
+        flush(q)
+        audio = capture_utterance(q, VOICE_CTX["threshold"], max_wait=8)
+        if audio is None or audio.size == 0:
+            return False
+        reply = transcribe(audio).lower()
+        print(f"(heard: {reply})")
+        words = set(re.findall(r"[a-z']+", reply))
+        return bool(words & YES_WORDS) and not (words & NO_WORDS)
+
+    if q is not None:
+        speak("That needs your confirmation on the keyboard.")
+    answer = input("Confirm? (yes/no): ").strip().lower()
+    if q is not None:
+        flush(q)
+    return answer in ("y", "yes")
+
+
+# ---------- settings commands ----------
+def set_speed(value: float) -> str:
+    global VOICE
+    value = round(max(0.7, min(1.4, value)), 2)
+    PERSONA["voice"]["speed"] = value
+    save_persona(PERSONA)
+    VOICE = get_voice(PERSONA)
+    return f"Okay, speaking speed is now {value}."
+
+
+def handle_persona_command(text: str):
+    global VOICE
+    lowered = text.lower().strip(" .!?")
+
+    if lowered.startswith("name:"):
+        name = text[len("name:"):].strip()
+        if not name:
+            return "Write the new name after 'name:'."
+        PERSONA["name"] = name
+        save_persona(PERSONA)
+        return f"Okay, call me {name} from now on."
+
+    if lowered.startswith("tone:"):
+        tone = text[len("tone:"):].strip()
+        if not tone:
+            return "Describe the tone after 'tone:'."
+        PERSONA["tone"] = tone
+        save_persona(PERSONA)
+        return f"Okay, I will be {tone}."
+
+    if lowered.startswith("voice:"):
+        model = text[len("voice:"):].strip()
+        speed = PERSONA["voice"].get("speed", 1.0)
+        if KOKORO_NAME.match(model):
+            if not (os.path.exists("kokoro-v1.0.onnx") and os.path.exists("voices-v1.0.bin")):
+                return "The Kokoro model files are missing from the project folder."
+            PERSONA["voice"] = {"provider": "kokoro", "voice": model, "speed": speed}
+        elif os.path.exists(f"{model}.onnx"):
+            PERSONA["voice"] = {"provider": "piper", "model": model, "speed": speed}
+        else:
+            return f"I don't have a voice called {model}. Download it first."
+        save_persona(PERSONA)
+        VOICE = get_voice(PERSONA)
+        return "Voice changed. How do I sound?"
+
+    if lowered.startswith("speed:"):
+        try:
+            return set_speed(float(lowered[len("speed:"):].strip()))
+        except ValueError:
+            return "Use a number like 'speed: 1.1'."
+
+    match = re.match(r"^(?:please )?(?:speak|talk) (slower|faster)", lowered)
+    if match:
+        current = PERSONA["voice"].get("speed", 1.0)
+        return set_speed(current + (0.1 if match.group(1) == "faster" else -0.1))
+
+    return None
+
+
+def handle_location_command(text: str):
+    if not text.lower().startswith("location:"):
+        return None
+    query = text[len("location:"):].strip()
+    if not query:
+        return "Write a town after 'location:', for example: location: Parys, South Africa"
+    try:
+        place = find_place(query)
+    except Exception as error:
+        return f"I couldn't look that up ({error}). I may be offline."
+    if place is None:
+        return f"I couldn't find {query}."
+    PERSONA["location"] = place
+    save_persona(PERSONA)
+    return f"Okay, I will use {describe_place(place)} for the weather."
+
+
+def handle_permission_command(text: str):
+    lowered = text.lower().strip()
+
+    if lowered == "devices":
+        lines = [f"{name}: {level}" for name, level in load_permissions().items()]
+        return "\n".join(lines)
+
+    match = re.match(r"permission:\s*(.+?)\s*=\s*(\w+)\s*$", lowered)
+    if match:
+        device, level = match.group(1), match.group(2)
+        if set_level(device, level):
+            return f"Okay, the {device} is now set to {level}."
+        return f"Use: permission: <device name> = {' / '.join(LEVELS)}"
+
+    return None
+
+
+def handle_memory_command(text: str):
+    lowered = text.lower()
+
+    if lowered.startswith("remember:"):
+        fact = text[len("remember:"):].strip()
+        if not fact:
+            return "Nothing to remember. Write it after 'remember:'."
+        add_fact(fact)
+        return f"Got it. I will remember: {fact}"
+
+    if lowered == "memories":
+        facts = load_facts()
+        if not facts:
+            return "I don't remember anything yet."
+        return "\n".join(f"{i}. {fact}" for i, fact in enumerate(facts, 1))
+
+    if lowered.startswith("forget "):
+        number = lowered[len("forget "):].strip()
+        if number.isdigit():
+            removed = forget_fact(int(number))
+            if removed is None:
+                return "There is no memory with that number."
+            return f"Forgotten: {removed}"
+        return "Use 'forget 2' with the number from 'memories'."
+
+    return None
+
+
+# ---------- one request, from any input method ----------
+def process_request(question: str) -> bool:
+    """Handle one request. Returns True if the program should quit."""
+    lowered = question.lower().strip(" .!?")
+    name = PERSONA["name"]
+
+    if lowered in ("quit", "exit"):
+        print("Goodbye.")
+        return True
+    if lowered == "voice off":
+        STATE["voice"] = False
+        print(f"\n{name}: Voice is off.")
+        return False
+    if lowered == "voice on":
+        STATE["voice"] = True
+        print(f"\n{name}: Voice is on.")
+        speak("Voice is on.")
+        return False
+
+    handlers = (
+        handle_persona_command,
+        handle_location_command,
+        handle_permission_command,
+        handle_memory_command,
+    )
+    for handler in handlers:
+        reply = handler(question)
+        if reply is not None:
+            print(f"\n{PERSONA['name']}: {reply}")
+            log_event(question, "settings", reply)
+            if STATE["voice"]:
+                speak(reply)
+            return False
+
+    result = app.invoke({"question": question})
+    print(f"\n{name}: {result['answer']}")
+    log_event(question, result["route"], result["answer"])
+    if STATE["voice"]:
+        speak(result["answer"])
+
+    pending = result.get("pending")
+    if pending:
+        approved = confirm(pending["action"])
+        if approved:
+            message = execute(pending["device"], pending["action"])
+            log_event(f"approved: {pending['action']} {pending['device']}", "home", message)
+        else:
+            message = "Okay, cancelled."
+            log_event(f"declined: {pending['action']} {pending['device']}", "home", message)
+        print(f"\n{name}: {message}")
+        if STATE["voice"]:
+            speak(message)
+
+    return False
+
+
+def main() -> None:
+    print(f"{PERSONA['name']} is ready.")
+    print("Type a request | Enter on an empty line = talk once | hands-free = always listening")
+    print("Memory:      remember: ...  |  memories  |  forget N")
+    print("Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower")
+    print("Location:    location: Parys, South Africa")
+    print("Permissions: devices  |  permission: lounge tv = ask")
+    print("Voice:       voice on  |  voice off  |  quit")
+    while True:
+        question = input("\nYou: ").strip()
+
+        if not question:
+            question = listen()
+            if not question:
+                print("(I did not catch anything.)")
+                continue
+            print(f"You said: {question}")
+
+        if question.lower().strip(" .!?") in ("hands-free", "hands free"):
+            hands_free()
+            continue
+
+        if process_request(question):
+            break
+
+
+if __name__ == "__main__":
+    main()

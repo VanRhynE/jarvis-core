@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,9 @@ CACHE_FILE = "news_cache.json"
 TIMEOUT = 12
 MAX_AGE_HOURS = 48
 CACHE_MAX_AGE_HOURS = 24
+YOUTUBE_FRESH_MINUTES = 30  # a saved YouTube copy this new is used without asking YouTube again
+YOUTUBE_PAUSE_MINUTES = 30  # when YouTube refuses most requests, stop asking for this long
+META_KEY = "_meta"          # bookkeeping inside news_cache.json; feeds are keyed by their URL
 MAX_BYTES = 3_000_000
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -166,9 +170,26 @@ def parse_feed(content: bytes) -> list:
     return items
 
 
+def is_youtube(feed: dict) -> bool:
+    return "youtube.com/feeds" in str(feed.get("url", ""))
+
+
+def describe_error(error) -> str:
+    """A short, readable reason, for example '404 Not Found' or 'ConnectionError'."""
+    response = getattr(error, "response", None)
+    if response is not None and getattr(response, "status_code", None):
+        return f"{response.status_code} {getattr(response, 'reason', '') or ''}".strip()
+    return type(error).__name__
+
+
 def _fetch(feed: dict) -> list:
+    # YouTube's feed service often answers 404 or 500 for channels that exist, and
+    # asking again straight away fails the same way. So YouTube feeds get three tries
+    # with a pause; other feeds get one quick retry, since a single timeout is common.
+    youtube = is_youtube(feed)
+    attempts = 3 if youtube else 2
     last_error = None
-    for _ in range(2):  # one retry, since a single timeout is common
+    for attempt in range(attempts):
         try:
             response = requests.get(
                 feed["url"], headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT
@@ -177,6 +198,8 @@ def _fetch(feed: dict) -> list:
             return parse_feed(response.content[:MAX_BYTES])
         except Exception as error:
             last_error = error
+            if youtube and attempt < attempts - 1:
+                time.sleep(1.0 + random.random() * 0.5)
     raise last_error
 
 
@@ -196,6 +219,37 @@ def _save_cache(cache: dict) -> None:
         json.dump(cache, f, ensure_ascii=False)
 
 
+def _cached_age(saved, now):
+    """How old a saved copy is, or None if it cannot be read."""
+    try:
+        return now - datetime.fromisoformat(saved["fetched"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def youtube_paused(now=None, cache=None) -> bool:
+    """True while lookups to YouTube are paused because it was refusing most requests."""
+    cache = cache if isinstance(cache, dict) else _load_cache()
+    meta = cache.get(META_KEY)
+    try:
+        until = datetime.fromisoformat(meta["youtube_pause_until"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (now or datetime.now(timezone.utc)) < until
+
+
+def pause_youtube(minutes: int = YOUTUBE_PAUSE_MINUTES, cache=None) -> None:
+    """Stop asking YouTube for a while. Saves straight away unless a cache dict is passed."""
+    own = not isinstance(cache, dict)
+    cache = _load_cache() if own else cache
+    until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    meta = cache.get(META_KEY) if isinstance(cache.get(META_KEY), dict) else {}
+    meta["youtube_pause_until"] = until.isoformat()
+    cache[META_KEY] = meta
+    if own:
+        _save_cache(cache)
+
+
 def _age_text(age: timedelta) -> str:
     hours = int(age.total_seconds() // 3600)
     if hours < 1:
@@ -203,11 +257,38 @@ def _age_text(age: timedelta) -> str:
     return "1 hour" if hours == 1 else f"{hours} hours"
 
 
-def load_feeds(feeds: list):
-    """Fetch feeds in parallel. Falls back to a saved copy when a feed is unreachable."""
+def load_feeds(feeds: list, failed=None):
+    """Fetch feeds in parallel. Falls back to a saved copy when a feed is unreachable.
+
+    If a list is passed as `failed`, the names of feeds that could not be refreshed
+    are added to it (whether or not a saved copy was used instead).
+
+    YouTube is handled gently: a saved copy under half an hour old is used without
+    asking again, and if YouTube refuses most requests, lookups pause for half an hour
+    and saved copies are used. Repeated asking is what makes it refuse more.
+    """
     cache = _load_cache()
+    now = datetime.now(timezone.utc)
+    paused = youtube_paused(now, cache)
     results = {}
     notes = []
+    to_fetch = []
+
+    for feed in feeds:
+        if not is_youtube(feed):
+            to_fetch.append(feed)
+            continue
+        saved = cache.get(feed["url"])
+        age = _cached_age(saved, now) if isinstance(saved, dict) else None
+        if age is not None and age <= timedelta(minutes=YOUTUBE_FRESH_MINUTES):
+            results[feed["name"]] = saved["items"]
+        elif paused:
+            if age is not None and age <= timedelta(hours=CACHE_MAX_AGE_HOURS):
+                results[feed["name"]] = saved["items"]
+            if failed is not None:
+                failed.append(feed["name"])
+        else:
+            to_fetch.append(feed)
 
     def work(feed):
         try:
@@ -215,25 +296,33 @@ def load_feeds(feeds: list):
         except Exception as error:
             return feed, None, error
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        outcomes = list(pool.map(work, feeds))
+    # Fewer at once for YouTube, which pushes back when asked for many feeds together.
+    workers = 3 if any(is_youtube(f) for f in to_fetch) else 6
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outcomes = list(pool.map(work, to_fetch))
 
-    now = datetime.now(timezone.utc)
     for feed, items, error in outcomes:
         name = feed["name"]
         if items is not None:
             cache[feed["url"]] = {"fetched": now.isoformat(), "items": items}
             results[name] = items
             continue
-        print(f"[news] {name} failed: {str(error)[:80]}")
+        print(f"[news] {name} failed: {describe_error(error)}")
+        if failed is not None:
+            failed.append(name)
         saved = cache.get(feed["url"])
-        if saved:
-            age = now - datetime.fromisoformat(saved["fetched"])
-            if age <= timedelta(hours=CACHE_MAX_AGE_HOURS):
-                results[name] = saved["items"]
-                notes.append(f"{name} was unreachable, so I used a copy saved {_age_text(age)} ago")
-                continue
+        age = _cached_age(saved, now) if isinstance(saved, dict) else None
+        if age is not None and age <= timedelta(hours=CACHE_MAX_AGE_HOURS):
+            results[name] = saved["items"]
+            notes.append(f"{name} was unreachable, so I used a copy saved {_age_text(age)} ago")
+            continue
         notes.append(f"{name} could not be reached")
+
+    asked = [o for o in outcomes if is_youtube(o[0])]
+    refused = [o for o in asked if o[1] is None]
+    if len(asked) >= 3 and len(refused) >= max(3, len(asked) / 2):
+        pause_youtube(cache=cache)
+        print(f"[news] YouTube is refusing most requests, so I will not ask it again for {YOUTUBE_PAUSE_MINUTES} minutes")
     _save_cache(cache)
     return results, notes
 

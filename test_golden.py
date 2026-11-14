@@ -10,13 +10,16 @@ import json
 import os
 import sys
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+
+import requests
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import channel_tools as ct  # noqa: E402
 import conversation_learning  # noqa: E402
 import hardware_profile as hp  # noqa: E402
 import interests  # noqa: E402
@@ -24,6 +27,7 @@ import memory  # noqa: E402
 import model_config  # noqa: E402
 import records  # noqa: E402
 import session  # noqa: E402
+import news_tools as nt  # noqa: E402
 import news_worker as nw  # noqa: E402
 import search_worker as sw  # noqa: E402
 import startup_check  # noqa: E402
@@ -37,6 +41,7 @@ model_config.MODELS_FILE = work / "models.json"
 hp.PROFILE_FILE = work / "hardware.json"
 hp.OVERRIDES_FILE = work / "hardware_overrides.json"
 conversation_learning.RULES_FILE = work / "learning_rules.json"
+nt.CACHE_FILE = str(work / "news_cache.json")
 
 passed = failed = 0
 
@@ -327,6 +332,199 @@ check("search: unconfirmed answers say so in the evidence", sw.search_worker({"q
 sw.web_search = lambda query, prefer, alt: (_ for _ in ()).throw(ConnectionError("offline"))
 failed_search = sw.search_worker({"question": "who won"})
 check("search: a failed search is explained and recorded", "may be offline" in failed_search["answer"] and failed_search["evidence"][0]["outcome"] == "search failed")
+
+
+# ---------- YouTube feeds: retries, readable errors, one summary note ----------
+RSS = b"<rss><channel><item><title>A real headline about space</title><pubDate>Fri, 14 Nov 2026 10:00:00 GMT</pubDate></item></channel></rss>"
+
+
+class Reply:
+    def __init__(self, status=200, content=RSS):
+        self.status_code, self.content, self.reason = status, content, "Not Found" if status == 404 else "OK"
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code}", response=self)
+
+
+def counting_get(statuses):
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return Reply(statuses[min(len(calls) - 1, len(statuses) - 1)])
+
+    return fake_get, calls
+
+
+sleeps = []
+nt.time.sleep = lambda seconds: sleeps.append(seconds)
+real_get = requests.get
+youtube_feed = {"name": "Chan", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=x", "topics": []}
+outlet_feed = {"name": "Outlet", "url": "https://example.com/rss", "topics": []}
+
+nt.requests.get, calls = counting_get([404])
+try:
+    nt._fetch(youtube_feed)
+    gave_up = False
+except requests.HTTPError:
+    gave_up = True
+check("youtube: three tries with pauses, then gives up", gave_up and len(calls) == 3 and len(sleeps) == 2 and all(1.0 <= pause <= 1.5 for pause in sleeps))
+sleeps.clear()
+nt.requests.get, calls = counting_get([404])
+try:
+    nt._fetch(outlet_feed)
+except requests.HTTPError:
+    pass
+check("other feeds: one quick retry, no pause", len(calls) == 2 and sleeps == [])
+nt.requests.get, calls = counting_get([404, 200])
+check("a retry that works returns the items", nt._fetch(youtube_feed)[0]["title"] == "A real headline about space" and len(calls) == 2)
+check("errors are described briefly", nt.describe_error(requests.HTTPError("x", response=Reply(404))) == "404 Not Found" and nt.describe_error(ConnectionError()) == "ConnectionError")
+
+nt.requests.get, calls = counting_get([404])
+failed_feeds = []
+results, notes = nt.load_feeds([youtube_feed], failed_feeds)
+check("load_feeds reports which feeds failed", failed_feeds == ["Chan"] and results == {} and notes == ["Chan could not be reached"])
+nt.requests.get, calls = counting_get([200])
+failed_feeds = []
+results, notes = nt.load_feeds([youtube_feed], failed_feeds)
+check("load_feeds: a working feed is not reported", failed_feeds == [] and "Chan" in results)
+cache_data = json.loads(Path(nt.CACHE_FILE).read_text(encoding="utf-8"))
+cache_data[youtube_feed["url"]]["fetched"] = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+Path(nt.CACHE_FILE).write_text(json.dumps(cache_data), encoding="utf-8")
+nt.requests.get, calls = counting_get([404])
+failed_feeds = []
+results, notes = nt.load_feeds([youtube_feed], failed_feeds)
+check("load_feeds: a saved copy is used, and the failure is still reported", failed_feeds == ["Chan"] and "Chan" in results and "saved" in notes[0])
+
+# channel notes and the channel check
+interests.add_topic("world news", 0.9, "youtube")
+Path("channels.json").write_text(json.dumps({
+    "Dead One": {"id": "dead", "score": 3, "topics": ["world news"]},
+    "Good One": {"id": "ok", "score": 2, "topics": ["world news"]},
+}), encoding="utf-8")
+fresh = datetime.now(timezone.utc).isoformat()
+
+
+def fake_load(feeds, failed=None):
+    failed.append("Dead One")
+    return {"Good One": [{"title": "A fresh video about something", "summary": "", "published": fresh}]}, []
+
+
+real_load = ct.load_feeds
+ct.load_feeds = fake_load
+videos, notes = ct.channel_headlines(["world news"], [])
+check("channels: videos still come from the working channel", len(videos) == 1 and videos[0]["source"] == "Good One")
+check("channels: one plain note about the failures", notes == ["1 of your 2 YouTube channels couldn't be reached right now"])
+ct.load_feeds = real_load
+
+Path("channels.json").write_text(json.dumps({
+    "Fine": {"id": "ok", "score": 5}, "Flaky": {"id": "flaky", "score": 4},
+    "Dead": {"id": "dead", "score": 3}, "NoId": {"score": 1},
+}), encoding="utf-8")
+seen = {}
+
+
+def channel_get(url, **kwargs):
+    channel = url.rsplit("=", 1)[1]
+    seen[channel] = seen.get(channel, 0) + 1
+    if channel == "ok":
+        return Reply(200)
+    if channel == "flaky":
+        return Reply(404 if seen[channel] == 1 else 200)
+    return Reply(404)
+
+
+ct.requests.get = channel_get
+ct.time.sleep = lambda seconds: None
+report = ct.test_channels()
+check("channel check: counts the ones that work", report.startswith("1 of 4 YouTube channels worked straight away."))
+check("channel check: names the flaky one", "after a retry" in report and "Flaky" in report)
+check("channel check: names the dead ones with the reason", "Failed all 2 tries: Dead (404), NoId (no saved address)." in report)
+check("channel check: tells you what to do", "forget youtube" in report and "learn from youtube" in report)
+Path("channels.json").unlink()
+check("channel check: no saved channels is explained", "don't have any saved YouTube channels" in ct.test_channels())
+ct.requests.get = real_get
+interests.clear_interests()
+
+check("routing: 'check my channels'", bool(supervisor.CHANNEL_CHECK_PATTERN.match("check my channels")))
+check("routing: 'test youtube channels'", bool(supervisor.CHANNEL_CHECK_PATTERN.match("Test YouTube channels")))
+check("routing: the weather is not a channel check", not supervisor.CHANNEL_CHECK_PATTERN.match("check the weather"))
+nw.test_channels = lambda: "channel report"
+check("news worker: 'check my channels' runs the channel check", nw.news_worker({"question": "check my channels"})["answer"] == "channel report")
+nw.collect_headlines = lambda topics, blocked: ([good], [])
+nw.channel_headlines = lambda topics, blocked: ([], ["1 of your 2 YouTube channels couldn't be reached right now"])
+spoken = nw.news_worker({"question": "what's the news"})["answer"]
+check("news worker: failed channels are mentioned once, plainly", spoken.count("couldn't be reached right now") == 1)
+
+
+# ---------- being gentle with YouTube ----------
+def youtube_feeds(count):
+    return [{"name": f"Chan{i}", "url": f"https://www.youtube.com/feeds/videos.xml?channel_id=c{i}", "topics": []} for i in range(count)]
+
+
+Path(nt.CACHE_FILE).unlink(missing_ok=True)
+nt.requests.get, calls = counting_get([200])
+nt.load_feeds(youtube_feeds(2), [])
+first_calls = len(calls)
+failed_feeds = []
+results, _ = nt.load_feeds(youtube_feeds(2), failed_feeds)
+check("youtube: a copy under half an hour old is used without asking again", len(calls) == first_calls and len(results) == 2 and failed_feeds == [])
+
+Path(nt.CACHE_FILE).unlink(missing_ok=True)
+nt.requests.get, calls = counting_get([404])
+failed_feeds = []
+nt.load_feeds(youtube_feeds(4), failed_feeds)
+check("youtube: when most requests are refused, lookups pause", nt.youtube_paused() and len(failed_feeds) == 4)
+calls.clear()
+failed_feeds = []
+results, _ = nt.load_feeds(youtube_feeds(4), failed_feeds)
+check("youtube: while paused nobody is asked", calls == [] and failed_feeds == ["Chan0", "Chan1", "Chan2", "Chan3"])
+
+cache_data = json.loads(Path(nt.CACHE_FILE).read_text(encoding="utf-8"))
+for i in range(2):
+    cache_data[youtube_feeds(4)[i]["url"]] = {
+        "fetched": (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(),
+        "items": [{"title": "Saved video about something", "summary": "", "published": ""}],
+    }
+Path(nt.CACHE_FILE).write_text(json.dumps(cache_data), encoding="utf-8")
+results, _ = nt.load_feeds(youtube_feeds(4), [])
+check("youtube: while paused, saved copies are still used", sorted(results) == ["Chan0", "Chan1"])
+
+cache_data = json.loads(Path(nt.CACHE_FILE).read_text(encoding="utf-8"))
+cache_data["_meta"]["youtube_pause_until"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+Path(nt.CACHE_FILE).write_text(json.dumps(cache_data), encoding="utf-8")
+check("youtube: the pause ends by itself", not nt.youtube_paused())
+Path(nt.CACHE_FILE).write_text("{ damaged", encoding="utf-8")
+check("youtube: a damaged cache never raises", nt.youtube_paused() is False and nt.load_feeds(youtube_feeds(1), [])[1] != None)
+
+Path(nt.CACHE_FILE).unlink(missing_ok=True)
+nt.requests.get, calls = counting_get([404])
+nt.load_feeds(youtube_feeds(1), [])
+check("youtube: one failure is not enough to pause", not nt.youtube_paused())
+
+# the channel summary note explains a pause
+Path("channels.json").write_text(json.dumps({"A": {"id": "a", "score": 2, "topics": ["world news"]}, "B": {"id": "b", "score": 1, "topics": ["world news"]}}), encoding="utf-8")
+interests.add_topic("world news", 0.9, "youtube")
+ct.load_feeds = lambda feeds, failed=None: (failed.extend(["A", "B"]) or ({}, []))
+nt.pause_youtube()
+videos, notes = ct.channel_headlines(["world news"], [])
+check("channels: a pause is explained, not blamed on the channels", notes and "limiting requests" in notes[0])
+ct.load_feeds = real_load
+
+# the channel check stops early when YouTube refuses everything
+Path(nt.CACHE_FILE).unlink(missing_ok=True)
+Path("channels.json").write_text(json.dumps({f"Ch{i}": {"id": f"x{i}", "score": 10 - i} for i in range(8)}), encoding="utf-8")
+asked = []
+ct.requests.get = lambda url, **kwargs: (asked.append(url), Reply(404))[1]
+report = ct.test_channels()
+check("channel check: stops after four refusals", len(asked) == 8 and "YouTube refused every one" in report)
+check("channel check: says the list is probably fine", "should not rebuild it" in report and "forget youtube" not in report)
+check("channel check: pauses YouTube lookups", nt.youtube_paused())
+Path("channels.json").unlink()
+ct.requests.get = real_get
+interests.clear_interests()
+Path(nt.CACHE_FILE).unlink(missing_ok=True)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -51,6 +51,11 @@ SEARCH_PATTERN = re.compile(
 )
 
 
+CHANNEL_CHECK_PATTERN = re.compile(
+    r"^\s*(check|test)\s+(on\s+)?(my\s+)?(youtube\s+)?channels\b", re.IGNORECASE
+)
+
+
 class State(TypedDict):
     question: str
     route: str
@@ -183,6 +188,9 @@ def supervisor(state: State) -> dict:
     if SEARCH_PATTERN.match(state["question"]):
         print("[supervisor] routed to: search")
         return {"route": "search"}
+    if CHANNEL_CHECK_PATTERN.match(state["question"]):
+        print("[supervisor] routed to: news")
+        return {"route": "news"}
 
     prompt = (
         "Decide which worker should handle the request.\n"

@@ -4,7 +4,7 @@ import re
 from langchain_ollama import ChatOllama
 from model_config import thinking_kwargs
 
-from channel_tools import channel_headlines
+from channel_tools import channel_headlines, test_channels
 from interests import load_interests, top_topics
 from news_tools import (
     FEEDS, all_topics, collect_headlines, has_feed, match_topic_to_vocabulary, test_feeds,
@@ -141,6 +141,9 @@ def news_worker(state: dict) -> dict:
     limit = int(state.get("limit") or MAX_ITEMS)
     lowered = question.lower()
 
+    if re.search(r"\bchannels?\b", lowered) and re.search(r"\b(test|check|status|working)\b", lowered):
+        return {"answer": test_channels(), "pending": {}, "evidence": [{"kind": "news", "action": "channel test"}]}
+
     if re.search(r"\bfeeds?\b", lowered) and re.search(r"\b(test|check|status|working|sources)\b", lowered):
         return {"answer": test_feeds(), "pending": {}, "evidence": [{"kind": "news", "action": "feed test"}]}
 
@@ -163,10 +166,13 @@ def news_worker(state: dict) -> dict:
         headlines, notes = [], ["the news outlets could not be reached"]
 
     try:
-        videos, _ = channel_headlines(channel_topics, blocked)
+        videos, channel_notes = channel_headlines(channel_topics, blocked)
     except Exception as error:
         print(f"[news worker] channels failed: {error}")
-        videos = []
+        videos, channel_notes = [], []
+    if channel_notes:
+        notes = list(notes) + channel_notes
+        print("[news worker] tip: say 'check my channels' to see which YouTube channels are failing")
 
     headlines, ignored_headlines = split_junk(headlines)
     videos, ignored_videos = split_junk(videos)

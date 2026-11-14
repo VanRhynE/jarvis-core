@@ -20,4 +20,4 @@ weather_cache.json
 hardware.json
 hardware_overrides.json
 models.json
-models.json.broken
+models.json.broken*.bak

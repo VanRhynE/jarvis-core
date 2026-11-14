@@ -14,6 +14,7 @@ from memory import load_facts
 from news_worker import news_worker
 from permissions import check
 from persona import load_persona, persona_prompt
+from search_worker import search_worker
 from web_tools import get_weather_report
 
 llm = ChatOllama(model="qwen3:8b", reasoning=False, temperature=0)
@@ -34,6 +35,11 @@ BRIEFING_PATTERN = re.compile(
     r"^\s*(good\s+(morning|afternoon|evening)\b"
     r"|brief\s+me\b"
     r"|(give me |run |start )?(my |the )?(daily |morning |evening )?briefing\b)",
+    re.IGNORECASE,
+)
+
+SEARCH_PATTERN = re.compile(
+    r"^\s*(search( the (web|internet))?( for)?|look up|look it up|google|find out)\b",
     re.IGNORECASE,
 )
 
@@ -140,6 +146,9 @@ def supervisor(state: State) -> dict:
     if BRIEFING_PATTERN.match(state["question"]):
         print("[supervisor] routed to: briefing")
         return {"route": "briefing"}
+    if SEARCH_PATTERN.match(state["question"]):
+        print("[supervisor] routed to: search")
+        return {"route": "search"}
 
     prompt = (
         "Decide which worker should handle the request.\n"
@@ -151,6 +160,9 @@ def supervisor(state: State) -> dict:
         "- news: asks for news, headlines, or what is happening in the world, "
         "a country or a topic (also checking the news feeds)\n"
         "- briefing: asks for a daily or morning briefing, or a summary of the day\n"
+        "- search: needs an up-to-date or specific real-world fact from the internet, "
+        "such as a match result, a score, a price, a release date, or who won or "
+        "said something recently\n"
         "- chat: anything else\n\n"
         f"Request: {state['question']}"
     )
@@ -163,6 +175,8 @@ def supervisor(state: State) -> dict:
         route = "weather"
     elif "briefing" in word:
         route = "briefing"
+    elif "search" in word:
+        route = "search"
     elif "news" in word:
         route = "news"
     else:
@@ -316,6 +330,7 @@ graph.add_node("home", home_worker)
 graph.add_node("weather", weather_worker)
 graph.add_node("news", news_worker)
 graph.add_node("briefing", briefing_worker)
+graph.add_node("search", search_worker)
 
 graph.add_edge(START, "supervisor")
 graph.add_conditional_edges(
@@ -328,6 +343,7 @@ graph.add_conditional_edges(
         "weather": "weather",
         "news": "news",
         "briefing": "briefing",
+        "search": "search",
     },
 )
 graph.add_edge("chat", END)
@@ -336,5 +352,6 @@ graph.add_edge("home", END)
 graph.add_edge("weather", END)
 graph.add_edge("news", END)
 graph.add_edge("briefing", END)
+graph.add_edge("search", END)
 
 app = graph.compile()

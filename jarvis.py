@@ -16,6 +16,7 @@ from interests import (
     block_topic,
     clear_interests,
     describe_interests,
+    remove_by_source,
     remove_topic,
     unblock_topic,
 )
@@ -25,6 +26,7 @@ from persona import load_persona, save_persona
 from supervisor import app
 from voices import get_voice, say
 from web_tools import describe_place, find_place
+from youtube_import import learn_from_youtube
 
 LOG_FILE = "activity_log.jsonl"
 SAMPLE_RATE = 16000
@@ -368,6 +370,13 @@ def handle_interest_command(text: str):
     ):
         return describe_interests()
 
+    if lowered in ("learn from youtube", "learn from my youtube", "learn from my youtube history"):
+        return learn_from_youtube()
+
+    if lowered in ("forget youtube", "forget what you learned from youtube", "forget youtube interests"):
+        removed = remove_by_source("youtube")
+        return f"Okay, I forgot {removed} topics I had learned from YouTube."
+
     match = re.match(r"^(?:i'm|i am) not interested in (.+)$", lowered)
     if match:
         return block_topic(match.group(1))
@@ -506,7 +515,7 @@ def main() -> None:
     print(f"{PERSONA['name']} is ready.")
     print("Type a request | Enter on an empty line = talk once | hands-free = always listening")
     print("Memory:      remember: ...  |  memories  |  forget N")
-    print("Interests:   interests  |  interest: security news  |  interest: block sports")
+    print("Interests:   interests  |  interest: security news  |  learn from youtube  |  forget youtube")
     print("Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower")
     print("Location:    location: Parys, South Africa")
     print("Permissions: devices  |  permission: lounge tv = ask")

@@ -56,6 +56,17 @@ def remove_topic(topic: str) -> str:
     return f"Okay, I stopped following {topic}."
 
 
+def remove_by_source(source: str) -> int:
+    """Remove every topic that came from one source. Returns how many were removed."""
+    data = load_interests()
+    doomed = [t for t, info in data["topics"].items() if info.get("source") == source]
+    for topic in doomed:
+        del data["topics"][topic]
+    if doomed:
+        save_interests(data)
+    return len(doomed)
+
+
 def block_topic(topic: str) -> str:
     topic = _normalize(topic)
     if not topic:

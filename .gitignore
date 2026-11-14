@@ -12,3 +12,4 @@ permissions.json
 devices_state.json
 activity_log.jsonl
 interests.json
+imports/

@@ -21,9 +21,10 @@ def _clean_source(source: str, url: str) -> str:
 def web_search(query: str, prefer: str = "news") -> list:
     """Search the web. Returns results as dicts: title, body, url, source, date.
 
-    prefer="news" tries news first (for recent events) and adds normal web results
-    when there are too few; prefer="web" uses the normal web only (for prices,
-    facts and how-tos), because news results are the wrong kind of answer for those.
+    prefer="news" (recent events) mixes the top news results with the top normal
+    web results, because news search alone can return unrelated stories;
+    prefer="web" uses the normal web only (for prices, facts and how-tos), because
+    news results are the wrong kind of answer for those.
 
     Raises ImportError if the ddgs package is missing, and RuntimeError when
     every search failed (usually because the computer is offline).
@@ -75,8 +76,10 @@ def web_search(query: str, prefer: str = "news") -> list:
         run_web()
     else:
         run_news()
-        if len(results) < 4:
-            run_web()
+        news_count = len(results)
+        run_web()
+        news_part, web_part = results[:news_count], results[news_count:]
+        results = news_part[:3] + web_part[:3] + news_part[3:] + web_part[3:]
 
     if not results and failures and len(failures) == len(attempts):
         raise RuntimeError("all searches failed")

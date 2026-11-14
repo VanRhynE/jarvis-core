@@ -14,3 +14,4 @@ activity_log.jsonl
 interests.json
 imports/
 news_cache.json
+channels.json

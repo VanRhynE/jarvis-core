@@ -8,12 +8,15 @@ from datetime import datetime, timedelta, timezone
 
 from langchain_ollama import ChatOllama
 
+from channel_tools import CHANNELS_FILE
 from interests import add_topic, load_interests, remove_by_source
 
 ROOT = os.path.join("imports", "Takeout", "YouTube and YouTube Music")
 WATCH_FILE = os.path.join(ROOT, "history", "watch-history.json")
 SEARCH_FILE = os.path.join(ROOT, "history", "search-history.json")
 SUBS_FILE = os.path.join(ROOT, "subscriptions", "subscriptions.csv")
+
+CHANNEL_ID = re.compile(r"/channel/(UC[\w-]{20,})")
 
 RECENT_DAYS = 180
 MAX_CHANNELS = 60
@@ -82,8 +85,9 @@ def _is_recent(entry: dict, cutoff: datetime) -> bool:
 def read_watches():
     watches = Counter()
     samples = defaultdict(list)
+    ids = {}
     if not os.path.exists(WATCH_FILE):
-        return watches, samples
+        return watches, samples, ids
     cutoff = datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)
     for entry in _load_json(WATCH_FILE):
         if entry.get("header", "YouTube") != "YouTube":
@@ -97,13 +101,16 @@ def read_watches():
         channel = str(subtitles[0].get("name", "")).strip()
         if not channel:
             continue
+        match = CHANNEL_ID.search(str(subtitles[0].get("url", "")))
+        if match:
+            ids[channel] = match.group(1)
         title = str(entry.get("title", ""))
         if title.startswith("Watched "):
             title = title[len("Watched "):]
         watches[channel] += 1
         if len(samples[channel]) < 3 and not title.startswith("http"):
             samples[channel].append(title[:80])
-    return watches, samples
+    return watches, samples, ids
 
 
 def read_searches() -> list:
@@ -125,21 +132,31 @@ def read_searches() -> list:
     return terms
 
 
-def read_subscriptions() -> list:
+def read_subscriptions() -> dict:
+    """Returns {channel name: channel id (may be empty)}."""
+    subs = {}
     if not os.path.exists(SUBS_FILE):
-        return []
-    names = []
+        return subs
     with open(SUBS_FILE, "r", encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
         columns = reader.fieldnames or []
         title_column = next((c for c in columns if "title" in c.lower()), None)
+        id_column = next(
+            (c for c in columns if c.lower().replace(" ", "") in ("channelid", "id")), None
+        )
+        url_column = next((c for c in columns if "url" in c.lower()), None)
         if title_column is None and columns:
             title_column = columns[-1]
         for row in reader:
             name = (row.get(title_column) or "").strip()
-            if name:
-                names.append(name)
-    return names
+            if not name:
+                continue
+            channel_id = (row.get(id_column) or "").strip() if id_column else ""
+            if not channel_id and url_column:
+                match = CHANNEL_ID.search(row.get(url_column) or "")
+                channel_id = match.group(1) if match else ""
+            subs[name] = channel_id
+    return subs
 
 
 # ---------- classifying with the local model ----------
@@ -220,6 +237,21 @@ def classify_searches(terms: list) -> list:
     return results
 
 
+def save_channels(top: list, channel_score: dict, channel_topics: dict, ids: dict) -> int:
+    data = {}
+    for name in top:
+        topics = channel_topics.get(name, [])
+        if topics and ids.get(name):
+            data[name] = {
+                "id": ids[name],
+                "topics": topics,
+                "score": round(channel_score[name], 2),
+            }
+    with open(CHANNELS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    return len(data)
+
+
 # ---------- the command ----------
 def learn_from_youtube() -> str:
     if not (os.path.exists(WATCH_FILE) or os.path.exists(SUBS_FILE) or os.path.exists(SEARCH_FILE)):
@@ -227,11 +259,15 @@ def learn_from_youtube() -> str:
 
     print("Reading your YouTube export...")
     try:
-        watches, samples = read_watches()
+        watches, samples, ids = read_watches()
         searches = read_searches()
         subscriptions = read_subscriptions()
     except Exception as error:
         return f"I couldn't read the export ({error})."
+
+    for name, channel_id in subscriptions.items():
+        if channel_id and name not in ids:
+            ids[name] = channel_id
 
     channel_score = {}
     for channel, count in watches.items():
@@ -250,9 +286,11 @@ def learn_from_youtube() -> str:
     search_topics = classify_searches(searches)
 
     topic_score = defaultdict(float)
+    contributors = defaultdict(list)
     for channel in top:
         for topic in channel_topics.get(channel, []):
             topic_score[topic] += channel_score[channel]
+            contributors[topic].append((channel_score[channel], channel))
     for topics in search_topics:
         for topic in topics:
             topic_score[topic] += 1.0
@@ -267,6 +305,15 @@ def learn_from_youtube() -> str:
         weight = round(0.95 * score / biggest, 2)
         if weight >= MIN_WEIGHT:
             chosen.append((topic, weight))
+
+    print("Why these topics:")
+    for topic, _ in chosen:
+        best = sorted(contributors.get(topic, []), reverse=True)[:3]
+        names = ", ".join(name for _, name in best) or "your searches"
+        print(f"  {topic} <- {names}")
+
+    saved = save_channels(top, channel_score, channel_topics, ids)
+    print(f"Saved {saved} channels for the news lane.")
 
     blocked = set(load_interests()["blocked"])
     remove_by_source("youtube")

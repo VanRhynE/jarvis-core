@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 MAX_RESULTS = 6
 BODY_CHARS = 240
 TIMEOUT = 10
+TRIES = 3  # engines are chosen at random on every call, so an empty answer is worth repeating
 REGION = "us-en"  # must look like 'us-en': some engines use the part after the dash as a language code
 
 
@@ -54,32 +55,43 @@ def web_search(query: str, prefer: str = "news", alt_query: str = "") -> list:
             "date": str(date or "")[:10],
         })
 
-    def note_failure(error, kind):
-        # "No results found" is an empty answer, not a broken connection.
+    def note_failure(error, kind) -> bool:
+        """Returns True for a real failure. "No results found" is an empty answer, not a broken connection."""
         if "no results found" in str(error).lower():
-            print(f"[search] {kind} search found nothing")
-        else:
-            failures.append(kind)
-            print(f"[search] {kind} search failed: {str(error)[:80]}")
+            print(f"[search] {kind} search found nothing, trying again")
+            return False
+        failures.append(kind)
+        print(f"[search] {kind} search failed: {str(error)[:80]}")
+        return True
 
     def run_news(q):
         attempts.append("news")
-        try:
-            for item in client.news(q, region=REGION, safesearch="moderate",
-                                    timelimit="w", max_results=MAX_RESULTS):
+        for _ in range(TRIES):
+            try:
+                items = client.news(q, region=REGION, safesearch="moderate",
+                                    timelimit="w", max_results=MAX_RESULTS)
+            except Exception as error:
+                if note_failure(error, "news"):
+                    return  # a real error such as being offline: do not repeat
+                continue
+            for item in items:
                 add("news", item.get("url"), item.get("title"), item.get("body"),
                     item.get("date", ""), item.get("source", ""))
-        except Exception as error:
-            note_failure(error, "news")
+            return
 
     def run_web(q):
         attempts.append("web")
-        try:
-            for item in client.text(q, region=REGION, safesearch="moderate",
-                                    max_results=MAX_RESULTS):
+        for _ in range(TRIES):
+            try:
+                items = client.text(q, region=REGION, safesearch="moderate",
+                                    max_results=MAX_RESULTS)
+            except Exception as error:
+                if note_failure(error, "web"):
+                    return
+                continue
+            for item in items:
                 add("web", item.get("href"), item.get("title"), item.get("body"))
-        except Exception as error:
-            note_failure(error, "web")
+            return
 
     alt = (alt_query or "").strip()
     if alt.lower() == query.strip().lower():

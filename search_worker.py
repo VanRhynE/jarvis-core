@@ -132,6 +132,10 @@ def search_worker(state: dict) -> dict:
         return {"answer": "I found results but couldn't put an answer together.", "pending": {}}
     answer = answer.strip()
 
+    # An answer that says it could not confirm anything gets no sources attached.
+    if data.get("confirmed") is False:
+        return {"answer": answer, "pending": {}}
+
     used = _numbers(data.get("used"), len(results))
     if used:
         names = []
@@ -141,8 +145,6 @@ def search_worker(state: dict) -> dict:
                 names.append(name)
         return {"answer": f"{answer} Sources: {', '.join(names[:MAX_SOURCES])}.", "pending": {}}
 
-    if data.get("confirmed") is False:
-        return {"answer": answer, "pending": {}}
     return {
         "answer": f"{answer} I couldn't tie that to a specific source, so double-check it.",
         "pending": {},

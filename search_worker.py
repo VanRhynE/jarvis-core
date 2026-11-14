@@ -77,11 +77,16 @@ def search_worker(state: dict) -> dict:
     forced = bool(EXPLICIT_SEARCH.match(question))
     print(f"[search worker] plan: web={plan['needs_web'] or forced} "
           f"type={plan['prefer']} query={plan['query']!r} short={plan['alt']!r}")
+    evidence = {"kind": "search", "plan": plan, "forced": forced}
 
     if not plan["needs_web"] and not forced:
         print("[search worker] answering from my own knowledge, no search needed")
         reply = llm.invoke(persona_prompt(load_persona()) + f"\n\nUser: {question}")
-        return {"answer": reply.content.strip(), "pending": {}}
+        return {
+            "answer": reply.content.strip(),
+            "pending": {},
+            "evidence": [dict(evidence, outcome="answered from the model's own knowledge, no search")],
+        }
 
     try:
         results = web_search(plan["query"], plan["prefer"], plan["alt"])
@@ -89,17 +94,27 @@ def search_worker(state: dict) -> dict:
         return {
             "answer": "The web search add-on isn't installed yet. Close me and run: pip install ddgs",
             "pending": {},
+            "evidence": [dict(evidence, outcome="search add-on (ddgs) not installed")],
         }
     except Exception as error:
         print(f"[search worker] failed: {error}")
         return {
             "answer": "I couldn't search the web right now. I may be offline.",
             "pending": {},
+            "evidence": [dict(evidence, outcome="search failed", error=str(error)[:300])],
         }
 
     if not results:
-        return {"answer": "I searched, but I didn't find anything useful.", "pending": {}}
+        return {
+            "answer": "I searched, but I didn't find anything useful.",
+            "pending": {},
+            "evidence": [dict(evidence, outcome="no results")],
+        }
 
+    evidence["results"] = [
+        {"n": n, "source": r.get("source"), "url": r.get("url"), "title": r.get("title"), "date": r.get("date")}
+        for n, r in enumerate(results, 1)
+    ]
     lines = []
     for number, item in enumerate(results, 1):
         when = f"{item['date']} " if item["date"] else ""
@@ -130,12 +145,16 @@ def search_worker(state: dict) -> dict:
 
     answer = data.get("answer")
     if not isinstance(answer, str) or not answer.strip():
-        return {"answer": "I found results but couldn't put an answer together.", "pending": {}}
+        return {
+            "answer": "I found results but couldn't put an answer together.",
+            "pending": {},
+            "evidence": [dict(evidence, outcome="results found but no answer produced")],
+        }
     answer = answer.strip()
 
     # An answer that says it could not confirm anything gets no sources attached.
     if data.get("confirmed") is False:
-        return {"answer": answer, "pending": {}}
+        return {"answer": answer, "pending": {}, "evidence": [dict(evidence, outcome="could not confirm", confirmed=False)]}
 
     used = _numbers(data.get("used"), len(results))
     if used:
@@ -144,9 +163,14 @@ def search_worker(state: dict) -> dict:
             name = results[number - 1]["source"]
             if name not in names:
                 names.append(name)
-        return {"answer": f"{answer} Sources: {', '.join(names[:MAX_SOURCES])}.", "pending": {}}
+        return {
+            "answer": f"{answer} Sources: {', '.join(names[:MAX_SOURCES])}.",
+            "pending": {},
+            "evidence": [dict(evidence, outcome="answered with sources", used=used, confirmed=True)],
+        }
 
     return {
         "answer": f"{answer} I couldn't tie that to a specific source, so double-check it.",
         "pending": {},
+        "evidence": [dict(evidence, outcome="answer not tied to a source", used=[])],
     }

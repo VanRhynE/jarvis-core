@@ -10,6 +10,7 @@ from datetime import datetime
 import numpy as np
 import sounddevice as sd
 
+import conversation_learning
 import records
 import session
 import startup_check
@@ -21,7 +22,9 @@ from interests import (
     clear_interests,
     describe_interests,
     remove_by_source,
+    remove_stale,
     remove_topic,
+    set_learning,
     unblock_topic,
 )
 from memory import handle_command as handle_memory_text
@@ -402,6 +405,20 @@ def handle_interest_command(text: str):
         removed = remove_by_source("edge history")
         return f"Okay, I forgot {removed} topics I had learned from Edge."
 
+    if lowered in (
+        "forget conversation",
+        "forget conversations",
+        "forget what you learned from our conversations",
+        "forget what you learned from conversations",
+    ):
+        removed = remove_by_source("conversation")
+        return f"Okay, I forgot {removed} topics I had noticed in our conversations."
+
+    if lowered in ("conversation learning off", "stop learning from our conversations"):
+        return set_learning(False)
+    if lowered in ("conversation learning on", "learn from our conversations"):
+        return set_learning(True)
+
     match = re.match(r"^(?:i'm|i am) not interested in (.+)$", lowered)
     if match:
         return block_topic(match.group(1))
@@ -564,11 +581,21 @@ def process_request(question: str) -> bool:
         if STATE["voice"]:
             speak(message)
 
+    # Last, so it never delays the answer: note what the question was about.
+    for topic, weight in conversation_learning.learn_from_exchange(question, result["route"]):
+        print(f"[learning] following '{topic}' ({weight}). Say 'interests' to review.")
+
     return False
 
 
 def main() -> None:
     notes = startup_check.run()
+    try:
+        faded = remove_stale()
+    except Exception:  # noqa: BLE001
+        faded = []
+    if faded:
+        notes.append("Learned interests that faded because nothing refreshed them: " + ", ".join(faded))
     print(f"{PERSONA['name']} is ready.")
     for line in notes:
         print(line)
@@ -576,6 +603,7 @@ def main() -> None:
     print("Memory:      remember: ...  |  remember that ...  |  memories  |  forget N")
     print("Review:      details  |  mark good  |  mark wrong: what should have happened  |  new conversation")
     print("Interests:   interests  |  interest: security news  |  interest: remove comedy")
+    print("             forget conversation  |  conversation learning off")
     print("Learning:    learn from youtube  |  learn from edge  |  forget youtube  |  forget edge")
     print("Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower")
     print("Location:    location: Parys, South Africa")

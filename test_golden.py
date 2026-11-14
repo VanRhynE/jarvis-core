@@ -10,17 +10,22 @@ import json
 import os
 import sys
 import tempfile
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import conversation_learning  # noqa: E402
 import hardware_profile as hp  # noqa: E402
+import interests  # noqa: E402
 import memory  # noqa: E402
 import model_config  # noqa: E402
 import records  # noqa: E402
 import session  # noqa: E402
+import news_worker as nw  # noqa: E402
+import search_worker as sw  # noqa: E402
 import startup_check  # noqa: E402
 import supervisor  # noqa: E402
 
@@ -31,6 +36,7 @@ records.RECORDS_FILE = work / "records.jsonl"
 model_config.MODELS_FILE = work / "models.json"
 hp.PROFILE_FILE = work / "hardware.json"
 hp.OVERRIDES_FILE = work / "hardware_overrides.json"
+conversation_learning.RULES_FILE = work / "learning_rules.json"
 
 passed = failed = 0
 
@@ -212,6 +218,101 @@ check("hardware: downgrade warns and names the fallback", "no longer fits" in no
 hp.detect = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
 current_note = " ".join(startup_check.run())
 check("hardware: a failing check never stops Jarvis", "could not check your hardware" in current_note)
+
+
+# ---------- interests: learning and fading ----------
+today = date.today()
+check("interests: empty list explains itself", "don't know your interests yet" in interests.describe_interests())
+interests.add_topic("security news")
+far_future = today + timedelta(days=400)
+manual = interests.load_interests()["topics"]["security news"]
+check("interests: topics you set never fade", interests.effective_weight(manual, far_future) == 0.8)
+
+def aged(weight, days, source="youtube"):
+    return {"weight": weight, "source": source, "updated": (today - timedelta(days=days)).isoformat()}
+
+check("interests: no fading in the first two weeks", interests.effective_weight(aged(0.5, 14)) == 0.5)
+check("interests: one week of fading after that", interests.effective_weight(aged(0.5, 21)) == 0.47)
+check("interests: fading never goes below zero", interests.effective_weight(aged(0.5, 14 + 7 * 40)) == 0.0)
+check("interests: unreadable date means no fading", interests.effective_weight({"weight": 0.4, "source": "youtube", "updated": "??"}) == 0.4)
+
+learned = interests.learn_topics(["Space   Exploration"])
+check("interests: first mention starts small", learned == [("space exploration", 0.3)])
+check("interests: asking again raises it", interests.learn_topics(["space exploration"]) == [("space exploration", 0.35)])
+check("interests: topics you set yourself are left alone", interests.learn_topics(["security news"]) == [])
+interests.block_topic("football")
+check("interests: blocked topics are never learned", interests.learn_topics(["football"]) == [])
+check("interests: long phrases are not topics", interests.learn_topics(["one two three four five six seven"]) == [])
+data = interests.load_interests()
+data["topics"]["old hobby"] = aged(0.4, 14 + 7 * 20)
+interests.save_interests(data)
+data["topics"]["half faded"] = aged(0.5, 28)
+interests.save_interests(data)
+listing = interests.describe_interests()
+check("interests: faded topics are marked", "half faded (0.44, from youtube, fading)" in listing)
+ranked = [t for t, _ in interests.top_topics(10)]
+check("interests: fully faded topics are not used", "old hobby" not in ranked and "security news" in ranked)
+check("interests: ranking uses the current weight", ranked.index("security news") < ranked.index("half faded"))
+check("interests: startup cleanup reports what faded", interests.remove_stale() == ["old hobby"])
+check("interests: cleanup keeps everything else", "half faded" in interests.load_interests()["topics"] and "security news" in interests.load_interests()["topics"])
+check("interests: learning can be switched off", "stop learning" in interests.set_learning(False) and interests.learn_topics(["astronomy"]) == [])
+check("interests: learning can be switched on", "notice topics" in interests.set_learning(True) and interests.learn_topics(["astronomy"]) == [("astronomy", 0.3)])
+check("interests: forget conversation removes only those", interests.remove_by_source("conversation") == 2 and "half faded" in interests.load_interests()["topics"])
+Path("interests.json").write_text("{ damaged", encoding="utf-8")
+check("interests: damaged file gives an empty list", interests.load_interests()["topics"] == {})
+check("interests: damaged file kept", Path("interests.json.broken").exists())
+interests.clear_interests()
+
+# ---------- learning from conversation ----------
+conversation_learning.match_topic_to_vocabulary = None  # your real feed vocabulary must not change these tests
+asked = FakeLLM(json.dumps({"topics": ["Space Exploration", "diabetes", "x" * 50, 7]}))
+check("learning: private and odd topics are dropped", conversation_learning.extract_topics("tell me about the Artemis mission", asked) == ["space exploration"])
+conversation_learning.match_topic_to_vocabulary = lambda topic: "space news" if "space" in topic else None
+check("learning: topics line up with the news feed names", conversation_learning.extract_topics("tell me about the Artemis mission", asked) == ["space news"])
+conversation_learning.match_topic_to_vocabulary = None
+check("learning: bad JSON learns nothing", conversation_learning.extract_topics("anything at all here", FakeLLM("not json")) == [])
+quiet = FakeLLM(json.dumps({"topics": ["cybersecurity"]}))
+check("learning: weather questions are not learned from", conversation_learning.learn_from_exchange("what is the weather like today", "weather", quiet) == [] and quiet.prompts == [])
+check("learning: very short messages are not learned from", conversation_learning.learn_from_exchange("tell me another", "chat", quiet) == [] and quiet.prompts == [])
+check("learning: private messages are not even sent to the model", conversation_learning.learn_from_exchange("I think I have diabetes, what now", "chat", quiet) == [] and quiet.prompts == [])
+check("learning: a chat question teaches a topic", conversation_learning.learn_from_exchange("what is the latest in cyber attacks", "chat", quiet) == [("cybersecurity", 0.3)])
+Path(conversation_learning.RULES_FILE).write_text(json.dumps({"never_learn": ["rockets"]}), encoding="utf-8")
+check("learning: the private-subject list can be edited", conversation_learning.is_private("model rockets") and not conversation_learning.is_private("diabetes"))
+Path(conversation_learning.RULES_FILE).unlink()
+check("learning: a failing model never raises", conversation_learning.learn_from_exchange("this will break the call", "chat", SimpleNamespace(invoke=lambda p: 1 / 0)) == [])
+interests.clear_interests()
+
+# ---------- news: junk filter and evidence ----------
+check("news: internal code is junk", nw.looks_like_junk("FN4069MARKER X2 title"))
+check("news: a stub is junk", nw.looks_like_junk("Hi there"))
+check("news: a real headline is kept", not nw.looks_like_junk("Indian authorities demolished homes of 132 Muslim families in Assam"))
+check("news: aircraft names are not junk", not nw.looks_like_junk("A380 lands in Johannesburg after record flight"))
+check("news: a missing title is junk", nw.looks_like_junk(None))
+good = {"title": "Space agency confirms new moon landing date", "summary": "", "source": "Space.com", "published": "2026-11-14T10:00:00+00:00"}
+bad = {"title": "FN4069MARKER X2 title", "summary": "", "source": "Fox News", "published": "2026-11-14T10:00:00+00:00"}
+nw.requested_topic = lambda question: None
+nw.collect_headlines = lambda topics, blocked: ([good, bad], [])
+nw.channel_headlines = lambda topics, blocked: ([], [])
+nw.rewrite_outlet_items = lambda outlets: {}
+result = nw.news_worker({"question": "what's the news"})
+check("news: junk never reaches the answer", "MARKER" not in result["answer"] and "moon landing" in result["answer"])
+check("news: junk is listed in the evidence", result["evidence"][0]["ignored_junk"] == ["Fox News: FN4069MARKER X2 title"])
+check("news: evidence lists what was read out", result["evidence"][0]["outlets"][0]["title"] == good["title"])
+nw.collect_headlines = lambda topics, blocked: ([bad], [])
+check("news: only junk means an honest 'nothing found'", "couldn't find any recent headlines" in nw.news_worker({"question": "what's the news"})["answer"])
+
+# ---------- search: evidence ----------
+sw.plan_search = lambda question: {"needs_web": True, "prefer": "news", "query": "world cup", "alt": ""}
+sw.web_search = lambda query, prefer, alt: [{"source": "BBC", "url": "https://bbc.example/a", "title": "Final", "body": "Spain won", "date": "2026-07-20"}]
+sw.llm_json = FakeLLM(json.dumps({"answer": "Spain won.", "confirmed": True, "used": [1]}))
+found = sw.search_worker({"question": "who won the world cup"})
+check("search: answer carries its sources", found["answer"] == "Spain won. Sources: BBC.")
+check("search: evidence has the results and what was used", found["evidence"][0]["results"][0]["url"] == "https://bbc.example/a" and found["evidence"][0]["used"] == [1])
+sw.llm_json = FakeLLM(json.dumps({"answer": "I could not confirm that.", "confirmed": False, "used": []}))
+check("search: unconfirmed answers say so in the evidence", sw.search_worker({"question": "who won"})["evidence"][0]["outcome"] == "could not confirm")
+sw.web_search = lambda query, prefer, alt: (_ for _ in ()).throw(ConnectionError("offline"))
+failed_search = sw.search_worker({"question": "who won"})
+check("search: a failed search is explained and recorded", "may be offline" in failed_search["answer"] and failed_search["evidence"][0]["outcome"] == "search failed")
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

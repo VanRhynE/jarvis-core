@@ -59,6 +59,41 @@ def _plain(title: str) -> str:
     return text.strip().rstrip(".!?:;|- ")
 
 
+# A title that is really an internal code or a stub, not a headline (for example
+# "FN4069MARKER X2 title"): fewer than three real words, or one long token that
+# mixes letters and digits. This is a heuristic; it errs on the side of keeping news.
+JUNK_CODE = re.compile(r"\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{10,}\b")
+
+
+def looks_like_junk(title) -> bool:
+    text = title if isinstance(title, str) else ""
+    if len(re.findall(r"[A-Za-z']{2,}", text)) < 3:
+        return True
+    return bool(JUNK_CODE.search(text))
+
+
+def split_junk(items: list):
+    """(kept, ignored titles). Ignored items are reported in the log, never read out."""
+    kept, ignored = [], []
+    for item in items:
+        if looks_like_junk(item.get("title")):
+            ignored.append(f"{item.get('source', '?')}: {item.get('title')}")
+            print(f"[news worker] ignored a junk item from {item.get('source', '?')}: {item.get('title')!r}")
+        else:
+            kept.append(item)
+    return kept, ignored
+
+
+def brief(item: dict) -> dict:
+    """The parts of a news item worth keeping in the request record."""
+    return {
+        "source": item.get("source"),
+        "title": item.get("title"),
+        "published": item.get("published"),
+        "url": item.get("url") or item.get("link"),
+    }
+
+
 def rewrite_outlet_items(outlets: list) -> dict:
     """The model only rewrites headlines. Code adds the source name afterwards."""
     if not outlets:
@@ -107,7 +142,7 @@ def news_worker(state: dict) -> dict:
     lowered = question.lower()
 
     if re.search(r"\bfeeds?\b", lowered) and re.search(r"\b(test|check|status|working|sources)\b", lowered):
-        return {"answer": test_feeds(), "pending": {}}
+        return {"answer": test_feeds(), "pending": {}, "evidence": [{"kind": "news", "action": "feed test"}]}
 
     topic = requested_topic(question)
     blocked = load_interests()["blocked"]
@@ -133,6 +168,10 @@ def news_worker(state: dict) -> dict:
         print(f"[news worker] channels failed: {error}")
         videos = []
 
+    headlines, ignored_headlines = split_junk(headlines)
+    videos, ignored_videos = split_junk(videos)
+    ignored = ignored_headlines + ignored_videos
+
     print(f"[news worker] sources: {', '.join(sorted({i['source'] for i in headlines})) or 'none'}")
     print(f"[news worker] channels: {', '.join(sorted({i['source'] for i in videos})) or 'none'}")
     if notes:
@@ -142,6 +181,7 @@ def news_worker(state: dict) -> dict:
         return {
             "answer": "I couldn't find any recent headlines. I may be offline, or the feeds are down.",
             "pending": {},
+            "evidence": [{"kind": "news", "topics": topics, "problem": "nothing found", "notes": notes, "ignored_junk": ignored}],
         }
 
     outlets, picked_videos = pick_items(headlines, videos, limit)
@@ -155,4 +195,12 @@ def news_worker(state: dict) -> dict:
     for note in notes:
         sentences.append(note[0].upper() + note[1:] + ".")
 
-    return {"answer": "\n\n".join(sentences), "pending": {}}
+    evidence = {
+        "kind": "news",
+        "topics": topics or "general",
+        "outlets": [brief(i) for i in outlets],
+        "videos": [brief(i) for i in picked_videos],
+        "notes": notes,
+        "ignored_junk": ignored,
+    }
+    return {"answer": "\n\n".join(sentences), "pending": {}, "evidence": [evidence]}

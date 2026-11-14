@@ -15,6 +15,9 @@ devices_state.json
 activity_log.jsonl
 records.jsonl
 interests.json
+interests.json.broken
+interests.json.tmp
+learning_rules.json
 imports/
 news_cache.json
 channels.json

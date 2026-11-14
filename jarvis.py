@@ -11,6 +11,7 @@ import numpy as np
 import sounddevice as sd
 
 from devices import execute
+from edge_import import learn_from_edge
 from interests import (
     add_topic,
     block_topic,
@@ -377,6 +378,25 @@ def handle_interest_command(text: str):
         removed = remove_by_source("youtube")
         return f"Okay, I forgot {removed} topics I had learned from YouTube."
 
+    if lowered in (
+        "learn from edge",
+        "learn from my edge",
+        "learn from my edge history",
+        "learn from my browser",
+        "learn from my browser history",
+    ):
+        return learn_from_edge()
+
+    if lowered in (
+        "forget edge",
+        "forget my edge history",
+        "forget what you learned from edge",
+        "forget my browser",
+        "forget browser history",
+    ):
+        removed = remove_by_source("edge history")
+        return f"Okay, I forgot {removed} topics I had learned from Edge."
+
     match = re.match(r"^(?:i'm|i am) not interested in (.+)$", lowered)
     if match:
         return block_topic(match.group(1))
@@ -515,7 +535,8 @@ def main() -> None:
     print(f"{PERSONA['name']} is ready.")
     print("Type a request | Enter on an empty line = talk once | hands-free = always listening")
     print("Memory:      remember: ...  |  memories  |  forget N")
-    print("Interests:   interests  |  interest: security news  |  learn from youtube  |  forget youtube")
+    print("Interests:   interests  |  interest: security news  |  interest: remove comedy")
+    print("Learning:    learn from youtube  |  learn from edge  |  forget youtube  |  forget edge")
     print("Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower")
     print("Location:    location: Parys, South Africa")
     print("Permissions: devices  |  permission: lounge tv = ask")

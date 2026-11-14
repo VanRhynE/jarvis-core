@@ -32,7 +32,10 @@ def plan_search(question: str) -> dict:
         "general facts.\n"
         "- query: 3 to 8 keywords, no quotes. Keep names, places and events "
         "exactly as written.\n"
-        'Reply as JSON: {"needs_web": true, "type": "news", "query": "<keywords>"}\n\n'
+        "- short_query: only the 2 to 4 most distinctive keywords (names, event, "
+        "year), for example 'Starship flight 15'.\n"
+        'Reply as JSON: {"needs_web": true, "type": "news", "query": "<keywords>", '
+        '"short_query": "<keywords>"}\n\n'
         f"Question: {question}"
     )
     try:
@@ -44,10 +47,12 @@ def plan_search(question: str) -> dict:
     query = data.get("query")
     if not isinstance(query, str) or not query.strip():
         query = question
+    short = data.get("short_query")
     return {
         "needs_web": data.get("needs_web") is not False,
         "prefer": "web" if data.get("type") == "web" else "news",
         "query": query.strip()[:120],
+        "alt": short.strip()[:80] if isinstance(short, str) else "",
     }
 
 
@@ -70,7 +75,7 @@ def search_worker(state: dict) -> dict:
     plan = plan_search(question)
     forced = bool(EXPLICIT_SEARCH.match(question))
     print(f"[search worker] plan: web={plan['needs_web'] or forced} "
-          f"type={plan['prefer']} query={plan['query']!r}")
+          f"type={plan['prefer']} query={plan['query']!r} short={plan['alt']!r}")
 
     if not plan["needs_web"] and not forced:
         print("[search worker] answering from my own knowledge, no search needed")
@@ -78,7 +83,7 @@ def search_worker(state: dict) -> dict:
         return {"answer": reply.content.strip(), "pending": {}}
 
     try:
-        results = web_search(plan["query"], plan["prefer"])
+        results = web_search(plan["query"], plan["prefer"], plan["alt"])
     except ImportError:
         return {
             "answer": "The web search add-on isn't installed yet. Close me and run: pip install ddgs",

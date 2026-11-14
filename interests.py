@@ -29,6 +29,41 @@ def _normalize(topic: str) -> str:
     return re.sub(r"\s+", " ", topic.strip().lower())
 
 
+FILLER_WORDS = {"news", "and", "the", "of", "a", "an", "in", "on", "for"}
+
+
+def _key(topic: str) -> frozenset:
+    return frozenset(w for w in re.findall(r"[a-z0-9']+", topic.lower()) if w not in FILLER_WORDS)
+
+
+def _same_topic(topics, topic: str):
+    """The saved topic that means the same thing, or None.
+
+    'space' matches 'space news'; 'ai and machine learning' matches 'machine learning'.
+    A single word only matches an exact equal, so 'world' never merges into 'world cup'.
+    """
+    if topic in topics:
+        return topic
+    key = _key(topic)
+    if not key:
+        return None
+    for existing in topics:
+        other = _key(existing)
+        if not other:
+            continue
+        if key == other:
+            return existing
+        small, big = (key, other) if len(key) <= len(other) else (other, key)
+        if len(small) >= 2 and small <= big:
+            return existing
+    return None
+
+
+def _is_blocked(data: dict, topic: str) -> bool:
+    key = _key(topic)
+    return topic in data["blocked"] or any(key and _key(b) == key for b in data["blocked"])
+
+
 def load_interests() -> dict:
     if not os.path.exists(INTERESTS_FILE):
         return _empty()
@@ -103,8 +138,11 @@ def learn_topics(topics: list, source: str = "conversation") -> list:
     changed = []
     for raw in topics:
         topic = _normalize(raw) if isinstance(raw, str) else ""
-        if not topic or len(topic.split()) > 5 or topic in data["blocked"]:
+        if not topic or len(topic.split()) > 5 or _is_blocked(data, topic):
             continue
+        same = _same_topic(data["topics"], topic)
+        if same:
+            topic = same
         info = data["topics"].get(topic)
         if info is None:
             data["topics"][topic] = {"weight": LEARNED_START, "source": source, "updated": today, "asked": 1}

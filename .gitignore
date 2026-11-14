@@ -7,11 +7,17 @@ __pycache__/
 *.wav
 .env
 memory.json
+memory.json.broken
+memory.json.tmp
 persona.json
 permissions.json
 devices_state.json
 activity_log.jsonl
+records.jsonl
 interests.json
+interests.json.broken
+interests.json.tmp
+learning_rules.json
 imports/
 news_cache.json
 channels.json
@@ -20,4 +26,6 @@ weather_cache.json
 hardware.json
 hardware_overrides.json
 models.json
-models.json.broken*.bak
+models.json.broken
+*.bak
+share*.txt

@@ -1,0 +1,365 @@
+"""The Jarvis service: one request in, events out.
+
+Everything that is not a screen, a microphone or a speaker lives here: commands,
+the supervisor, the request record, the approval gate, learning. Clients (the
+terminal today, a desktop window and a phone later) send text to `handle()` and
+draw the events the service publishes on its bus (events.py).
+
+The service never prints, never speaks and never reads the keyboard. That is what
+lets any number of clients show the same conversation.
+"""
+
+import json
+import os
+import re
+import time
+from datetime import datetime
+
+import conversation_learning
+import records
+import session
+import settings
+import startup_check
+from devices import execute
+from events import (
+    ANSWER, APPROVAL_REQUESTED, APPROVAL_RESOLVED, COMMAND_REPLY, FAILURE, LEARNING,
+    SESSION_ENDED, SESSION_STARTED, STATE, TOOL_CALL, USER_MESSAGE, EventBus,
+)
+from interests import (
+    add_topic, block_topic, clear_interests, describe_interests, remove_by_source,
+    remove_stale, remove_topic, set_learning, unblock_topic,
+)
+from memory import handle_command as handle_memory_text
+from model_config import role
+from permissions import LEVELS, load_permissions, needs_typed_confirmation, set_level
+from persona import load_persona, save_persona
+from web_tools import describe_place, find_place
+
+LOG_FILE = "activity_log.jsonl"
+KOKORO_NAME = re.compile(r"^[ab][fm]_\w+$")
+
+HELP_LINES = (
+    "Type a request | Enter on an empty line = talk once | hands-free = always listening",
+    "Memory:      remember: ...  |  remember that ...  |  memories  |  forget N",
+    "Review:      details  |  mark good  |  mark wrong: what should have happened  |  new conversation",
+    "Agent:       agent on  |  agent off  (now: {agent})",
+    "Interests:   interests  |  interest: security news  |  interest: remove comedy",
+    "             forget conversation  |  conversation learning off",
+    "Learning:    learn from youtube  |  learn from edge  |  forget youtube  |  forget edge",
+    "Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower",
+    "Location:    location: Parys, South Africa",
+    "Permissions: devices  |  permission: lounge tv = ask",
+    "Voice:       voice on  |  voice off  |  quit",
+)
+
+
+def _default_invoke(state: dict) -> dict:
+    from supervisor import app  # imported late: it loads the language-model libraries
+
+    return app.invoke(state)
+
+
+class JarvisService:
+    def __init__(self, bus=None, persona=None, invoke=None, approver=None, save_persona_fn=None):
+        self.bus = bus or EventBus()
+        self.persona = persona if persona is not None else load_persona()
+        self.conversation = session.Conversation()
+        self._invoke = invoke or _default_invoke
+        self._save_persona = save_persona_fn or save_persona
+        # approver(action, device, typed_only) -> bool. Without one, nothing is approved.
+        self.approver = approver
+        # Called after the voice or speed changed, so a client with a speaker can rebuild its voice.
+        self.on_voice_changed = lambda: None
+
+    # ---------- small helpers ----------
+    @property
+    def name(self) -> str:
+        return self.persona["name"]
+
+    def help_lines(self) -> list:
+        agent = "on" if settings.get("agent") else "off"
+        return [line.format(agent=agent) if "{agent}" in line else line for line in HELP_LINES]
+
+    def _log(self, question: str, route: str, answer: str) -> None:
+        entry = {"time": datetime.now().isoformat(timespec="seconds"), "question": question,
+                 "worker": route, "answer": answer}
+        try:
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _reply(self, text: str, kind: str, speak: bool = True) -> None:
+        self.bus.publish(COMMAND_REPLY, text=text, kind=kind, speak=speak)
+
+    def approve(self, action: str, device=None, question=None) -> bool:
+        """Ask for approval through whichever client is attached. No client means no."""
+        typed_only = needs_typed_confirmation(action)
+        self.bus.publish(APPROVAL_REQUESTED, action=action, device=device, typed_only=typed_only,
+                         question=question or f"Do you want me to {action}?")
+        approved = False
+        if self.approver is not None:
+            try:
+                approved = bool(self.approver(action, device, typed_only))
+            except Exception:  # noqa: BLE001
+                approved = False
+        return approved
+
+    # ---------- startup ----------
+    def start(self) -> None:
+        notes = list(startup_check.run())
+        try:
+            faded = remove_stale()
+        except Exception:  # noqa: BLE001
+            faded = []
+        if faded:
+            notes.append("Learned interests that faded because nothing refreshed them: " + ", ".join(faded))
+        self.bus.publish(SESSION_STARTED, name=self.name, notes=notes, help=self.help_lines(),
+                         agent=bool(settings.get("agent")))
+
+    # ---------- settings commands ----------
+    def _set_speed(self, value: float) -> str:
+        value = round(max(0.7, min(1.4, value)), 2)
+        self.persona["voice"]["speed"] = value
+        self._save_persona(self.persona)
+        self.on_voice_changed()
+        return f"Okay, speaking speed is now {value}."
+
+    def handle_persona_command(self, text: str):
+        lowered = text.lower().strip(" .!?")
+        if lowered.startswith("name:"):
+            name = text[len("name:"):].strip()
+            if not name:
+                return "Write the new name after 'name:'."
+            self.persona["name"] = name
+            self._save_persona(self.persona)
+            return f"Okay, call me {name} from now on."
+        if lowered.startswith("tone:"):
+            tone = text[len("tone:"):].strip()
+            if not tone:
+                return "Describe the tone after 'tone:'."
+            self.persona["tone"] = tone
+            self._save_persona(self.persona)
+            return f"Okay, I will be {tone}."
+        if lowered.startswith("voice:"):
+            model = text[len("voice:"):].strip()
+            speed = self.persona["voice"].get("speed", 1.0)
+            if KOKORO_NAME.match(model):
+                if not (os.path.exists("kokoro-v1.0.onnx") and os.path.exists("voices-v1.0.bin")):
+                    return "The Kokoro model files are missing from the project folder."
+                self.persona["voice"] = {"provider": "kokoro", "voice": model, "speed": speed}
+            elif os.path.exists(f"{model}.onnx"):
+                self.persona["voice"] = {"provider": "piper", "model": model, "speed": speed}
+            else:
+                return f"I don't have a voice called {model}. Download it first."
+            self._save_persona(self.persona)
+            self.on_voice_changed()
+            return "Voice changed. How do I sound?"
+        if lowered.startswith("speed:"):
+            try:
+                return self._set_speed(float(lowered[len("speed:"):].strip()))
+            except ValueError:
+                return "Use a number like 'speed: 1.1'."
+        match = re.match(r"^(?:please )?(?:speak|talk) (slower|faster)", lowered)
+        if match:
+            current = self.persona["voice"].get("speed", 1.0)
+            return self._set_speed(current + (0.1 if match.group(1) == "faster" else -0.1))
+        return None
+
+    def handle_location_command(self, text: str):
+        if not text.lower().startswith("location:"):
+            return None
+        query = text[len("location:"):].strip()
+        if not query:
+            return "Write a town after 'location:', for example: location: Parys, South Africa"
+        try:
+            place = find_place(query)
+        except Exception as error:  # noqa: BLE001
+            return f"I couldn't look that up ({error}). I may be offline."
+        if place is None:
+            return f"I couldn't find {query}."
+        self.persona["location"] = place
+        self._save_persona(self.persona)
+        return f"Okay, I will use {describe_place(place)} for the weather."
+
+    def handle_interest_command(self, text: str):
+        lowered = text.lower().strip(" .!?")
+        if lowered in ("interests", "my interests", "what are my interests",
+                       "what do you know about my interests"):
+            return describe_interests()
+        if lowered in ("learn from youtube", "learn from my youtube", "learn from my youtube history"):
+            from youtube_import import learn_from_youtube
+
+            return learn_from_youtube()
+        if lowered in ("forget youtube", "forget what you learned from youtube", "forget youtube interests"):
+            return f"Okay, I forgot {remove_by_source('youtube')} topics I had learned from YouTube."
+        if lowered in ("learn from edge", "learn from my edge", "learn from my edge history",
+                       "learn from my browser", "learn from my browser history"):
+            from edge_import import learn_from_edge
+
+            return learn_from_edge()
+        if lowered in ("forget edge", "forget my edge history", "forget what you learned from edge",
+                       "forget my browser", "forget browser history"):
+            return f"Okay, I forgot {remove_by_source('edge history')} topics I had learned from Edge."
+        if lowered in ("forget conversation", "forget conversations",
+                       "forget what you learned from our conversations",
+                       "forget what you learned from conversations"):
+            return f"Okay, I forgot {remove_by_source('conversation')} topics I had noticed in our conversations."
+        if lowered in ("conversation learning off", "stop learning from our conversations"):
+            return set_learning(False)
+        if lowered in ("conversation learning on", "learn from our conversations"):
+            return set_learning(True)
+        match = re.match(r"^(?:i'm|i am) not interested in (.+)$", lowered)
+        if match:
+            return block_topic(match.group(1))
+        match = re.match(r"^(?:i'm|i am) interested in (.+)$", lowered)
+        if match:
+            return add_topic(match.group(1))
+        if not lowered.startswith("interest:"):
+            return None
+        body = lowered[len("interest:"):].strip()
+        if body == "clear":
+            if self.approve("clear interests", question="Clear everything I know about your interests?"):
+                clear_interests()
+                return "Okay, I cleared everything I knew about your interests."
+            return "Okay, I kept them."
+        if body.startswith("remove "):
+            return remove_topic(body[len("remove "):])
+        if body.startswith("unblock "):
+            return unblock_topic(body[len("unblock "):])
+        if body.startswith("block "):
+            return block_topic(body[len("block "):])
+        match = re.match(r"^(.+?)\s*=\s*([0-9]*\.?[0-9]+)$", body)
+        if match:
+            return add_topic(match.group(1), float(match.group(2)))
+        return add_topic(body)
+
+    def handle_permission_command(self, text: str):
+        lowered = text.lower().strip()
+        if lowered == "devices":
+            return "\n".join(f"{name}: {level}" for name, level in load_permissions().items())
+        match = re.match(r"permission:\s*(.+?)\s*=\s*(\w+)\s*$", lowered)
+        if match:
+            device, level = match.group(1), match.group(2)
+            if set_level(device, level):
+                return f"Okay, the {device} is now set to {level}."
+            return f"Use: permission: <device name> = {' / '.join(LEVELS)}"
+        return None
+
+    def handle_memory_command(self, text: str):
+        return handle_memory_text(text)
+
+    def handle_agent_command(self, text: str):
+        lowered = text.lower().strip(" .!?")
+        if lowered in ("agent on", "agent mode on", "turn agent on"):
+            settings.set_value("agent", True)
+            return ("Agent mode is on. I will choose my own tools, and I can chain them in one answer. "
+                    "If anything goes wrong I fall back to the standard workers. Say 'agent off' to go back.")
+        if lowered in ("agent off", "agent mode off", "turn agent off"):
+            settings.set_value("agent", False)
+            return "Agent mode is off. I am using the standard workers."
+        if lowered in ("agent", "agent status", "agent mode"):
+            return ("Agent mode is " + ("on" if settings.get("agent") else "off")
+                    + ". Say 'agent on' or 'agent off' to change it.")
+        return None
+
+    # ---------- one request ----------
+    def handle(self, question: str, source: str = "text") -> dict:
+        """Handle one request from any client. Returns {"quit": bool}."""
+        question = question.strip()
+        self.bus.publish(USER_MESSAGE, text=question, source=source)
+        lowered = question.lower().strip(" .!?")
+
+        if lowered in ("quit", "exit"):
+            self.bus.publish(SESSION_ENDED)
+            return {"quit": True}
+
+        # These look back at the conversation and are not requests themselves.
+        reply = session.handle_command(question, self.conversation)
+        if reply is not None:
+            self._reply(reply, "session", speak=not reply.startswith("Request "))
+            return {"quit": False}
+
+        handlers = (self.handle_persona_command, self.handle_location_command, self.handle_interest_command,
+                    self.handle_permission_command, self.handle_memory_command, self.handle_agent_command)
+        for handler in handlers:
+            reply = handler(question)
+            if reply is not None:
+                self._reply(reply, "settings")
+                self._log(question, "settings", reply)
+                # Kept, but 'details' and 'mark' look at the last answer, not at settings.
+                records.save(records.new_record(question, "settings", reply, 0))
+                return {"quit": False}
+
+        self._answer(question)
+        return {"quit": False}
+
+    def _answer(self, question: str) -> None:
+        self.bus.publish(STATE, state="thinking")
+        started = time.time()
+        failure = None
+        result = None
+        with records.capture() as worker_log:
+            try:
+                result = self._invoke({"question": question, "history": self.conversation.recent()})
+            except Exception as error:  # noqa: BLE001
+                failure = f"{type(error).__name__}: {error}"
+        seconds = time.time() - started
+
+        if result is None:
+            steps = [
+                "Check that Ollama is running: open a new window and run  ollama list",
+                "Ask me again.",
+                "If it keeps happening, run  python hardware_profile.py  to check the model.",
+            ]
+            what = f"Something went wrong while I was working on that ({failure[:160]})."
+            text = what + "\nWhat to do:\n" + "\n".join(f"  {i}. {s}" for i, s in enumerate(steps, 1)) \
+                + "\nSay 'details' to see what I recorded."
+            record = records.new_record(question, "error", text, seconds, role("thinking")["model"],
+                                        log=worker_log, error=failure)
+            records.save(record)
+            self.conversation.last_id = record["id"]
+            self.bus.publish(FAILURE, kind="request", what=what, steps=steps, text=text,
+                             spoken="Something went wrong. I wrote down what to check.", request_id=record["id"])
+            self.bus.publish(STATE, state="idle")
+            return
+
+        evidence = result.get("evidence") or []
+        record = records.new_record(question, result["route"], result["answer"], seconds,
+                                    role("thinking")["model"], evidence=evidence, log=worker_log)
+        records.save(record)
+        self.conversation.last_id = record["id"]
+        self.conversation.add(question, result["answer"], result["route"])
+        self._log(question, result["route"], result["answer"])
+
+        tools = []
+        fell_back = False
+        for entry in evidence:
+            if isinstance(entry, dict) and entry.get("kind") == "tool":
+                tools.append(entry.get("name"))
+                self.bus.publish(TOOL_CALL, name=entry.get("name"), args=entry.get("args"),
+                                 ok=entry.get("ok"), result=entry.get("result"))
+            if isinstance(entry, dict) and entry.get("kind") == "agent" and entry.get("fell_back_because"):
+                fell_back = True
+        self.bus.publish(ANSWER, text=result["answer"], route=result["route"], seconds=round(seconds, 2),
+                         request_id=record["id"], tools=tools, fell_back=fell_back)
+
+        pending = result.get("pending")
+        if pending:
+            phrase_question = result["answer"]
+            approved = self.approve(pending["action"], pending["device"], question=phrase_question)
+            if approved:
+                message = execute(pending["device"], pending["action"])
+                self._log(f"approved: {pending['action']} {pending['device']}", "home", message)
+            else:
+                message = "Okay, cancelled."
+                self._log(f"declined: {pending['action']} {pending['device']}", "home", message)
+            self.bus.publish(APPROVAL_RESOLVED, action=pending["action"], device=pending["device"],
+                             approved=approved, text=message)
+
+        self.bus.publish(STATE, state="idle")
+
+        # Last, so it never delays the answer: note what the question was about.
+        for topic, weight in conversation_learning.learn_from_exchange(question, result["route"]):
+            self.bus.publish(LEARNING, topic=topic, weight=weight,
+                             text=f"[learning] following '{topic}' ({weight}). Say 'interests' to review.")

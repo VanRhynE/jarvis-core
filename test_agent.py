@@ -174,8 +174,11 @@ tools.collect_headlines = lambda topics, blocked: ([
     {"source": "Fox News", "title": "FN4220K title", "summary": "", "published": ""},
 ], ["Daily Maverick could not be reached"])
 tools.channel_headlines = lambda topics, blocked: ([], [])
-news = tools.run_news({}, tools.Context())
-check("news tool: headlines with their outlet", "Space.com: Starship flight 15" in news.text)
+news_ctx = tools.Context()
+news = tools.run_news({}, news_ctx)
+news_ctx_sources = lambda _n: news_ctx.sources[1]["source"] == "Space.com"
+check("news tool: headlines with their outlet", "[1] Space.com: Starship flight 15" in news.text)
+check("news tool: headlines are numbered as sources", news_ctx_sources(news) )
 check("news tool: junk is dropped", "FN4220K" not in news.text and news.evidence["ignored_junk"])
 check("news tool: problems are passed on as notes", "Note: Daily Maverick could not be reached" in news.text)
 unmatched = tools.run_news({"topic": "rust programming language"}, tools.Context())
@@ -276,6 +279,12 @@ llm = ScriptedLLM([call("calculate", {"expression": "2+2"}), say("It is 4.")])
 check("sources: no search means no source line", agent.run_agent("2+2", [], llm=llm)["answer"] == "It is 4.")
 llm = ScriptedLLM([call("search_web", {"query": "x"}), say("Spain won [7].")])
 check("sources: a made-up result number is ignored", "Sources:" not in agent.run_agent("q", [], llm=llm)["answer"])
+
+llm = ScriptedLLM([call("get_news", {"topic": "space"}), say("Starship's booster aborted a landing catch [1].")])
+out = agent.run_agent("what's the news about space?", [], llm=llm)
+check("sources: news answers name their outlet", out["answer"].endswith("Sources: Space.com."))
+llm = ScriptedLLM([call("get_news", {"topic": "space"}), say("Starship had a bad day.")])
+check("sources: uncited news is flagged", agent.run_agent("what's the news about space?", [], llm=llm)["answer"].endswith("double-check it."))
 
 # the safety rules
 EXECUTED.clear()

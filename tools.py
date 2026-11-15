@@ -179,9 +179,11 @@ def run_news(args: dict, ctx: Context) -> ToolResult:
     lines = []
     for item in outlets:
         summary = f" - {item['summary']}" if item.get("summary") else ""
-        lines.append(f"{item['source']}: {item['title']}{summary}")
+        number = ctx.add_source(item.get("source"), item.get("url"), item.get("title"))
+        lines.append(f"[{number}] {item['source']}: {item['title']}{summary}")
     for item in picked:
-        lines.append(f"{item['source']} (YouTube video): {item['title']}")
+        number = ctx.add_source(item.get("source"), item.get("url"), item.get("title"))
+        lines.append(f"[{number}] {item['source']} (YouTube video): {item['title']}")
     lines += [f"Note: {note}" for note in notes]
     evidence = {
         "topics": topics,

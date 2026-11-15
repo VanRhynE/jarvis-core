@@ -95,7 +95,7 @@ def system_prompt() -> str:
         "- Only say you did something if a tool result says it happened.\n"
         "- Answer in at most five short sentences, because the answer will be spoken aloud. Reply in the "
         "language the user wrote in. If the topic is big, give the main points and offer to say more.\n"
-        "- When you use search results, put the result numbers, like [1], right after the facts they support. "
+        "- When you use search or news results, put the result numbers, like [1], right after the facts they support. "
         "When you use news, say which outlet reported each item.",
     ]
     facts = load_facts()
@@ -212,7 +212,7 @@ def run_agent(question: str, history=None, llm=None, tools=None) -> dict:
                         if tool.untrusted:
                             tainted = True
                             message = UNTRUSTED_HEADER + message
-                        if name == "search_web":
+                        if name in ("search_web", "get_news"):
                             search_used = True
                         if outcome.pending:
                             pending = outcome.pending

@@ -31,10 +31,12 @@ import news_tools as nt  # noqa: E402
 import news_worker as nw  # noqa: E402
 import search_worker as sw  # noqa: E402
 import startup_check  # noqa: E402
+import settings  # noqa: E402
 import supervisor  # noqa: E402
 
 work = Path(tempfile.mkdtemp(prefix="jarvis_golden_"))
 os.chdir(work)
+settings.SETTINGS_FILE = work / "settings.json"  # never read or change the real settings
 memory.MEMORY_FILE = str(work / "memory.json")
 records.RECORDS_FILE = work / "records.jsonl"
 model_config.MODELS_FILE = work / "models.json"

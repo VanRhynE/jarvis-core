@@ -221,7 +221,10 @@ async function start() {
   chrome = createChrome(app);          // the Customise button, the Ctrl+K palette and the Customise window
   window.__jarvis = { store, ctx, app };                      // for tests and the future console
   const setup = createOnboarding(app);
-  on("onboarding.open", () => { setup.open().catch((e) => console.error(e)); });
+  // A reloaded screen is sent the old events again; an "open" that happened earlier must not open anything now.
+  const fresh = (event) => Math.abs(Date.now() - new Date(event.time).getTime()) < 3000;
+  on("onboarding.open", (event) => { if (fresh(event)) setup.open().catch((e) => console.error(e)); });
+  on("scan.open", (event) => { if (fresh(event)) setup.open(null, { mode: "scan" }).catch((e) => console.error(e)); });
   connect();
   if (!store.safe) {
     try { const info = await api("/api/onboarding"); if (info.needed) setup.open(info); } catch (e) { /* the screen works without setup */ }

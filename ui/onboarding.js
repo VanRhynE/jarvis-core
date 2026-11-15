@@ -10,12 +10,19 @@ const STEP_TITLES = ["interests", "work", "mood", "busy"];
 export function createOnboarding(app) {
   const layer = document.getElementById("overlay-layer");
   let root = null;
+  let opening = false;     // two "open" requests arriving together must make one window
 
   const close = () => { if (root) { root.remove(); root = null; } };
 
-  async function open(info) {
-    if (root) return;
-    try { info = info || await app.api("/api/onboarding"); } catch (e) { return; }
+  async function open(info, opts) {
+    if (root || opening) return;
+    opening = true;
+    const scanOnly = !!(opts && opts.mode === "scan");
+    let scanInfo = { categories: [] };
+    try {
+      info = info || await app.api("/api/onboarding");
+      scanInfo = await app.api("/api/scan");
+    } catch (e) { opening = false; return; }
     const answers = {
       interests: [...((info.answers && info.answers.interests) || [])],
       extra: [...((info.answers && info.answers.extra) || [])],
@@ -23,12 +30,15 @@ export function createOnboarding(app) {
       mood: (info.answers && info.answers.mood) || "",
       busy: (info.answers && info.answers.busy) || "balanced",
     };
-    const state = { step: 0, seed: 0, locks: { theme: null, style: null, modules: [] }, busy: false, message: "" };
+    const scanStep = info.cards.length + 1;
+    const state = { step: scanOnly ? scanStep : 0, seed: 0, locks: { theme: null, style: null, modules: [] }, busy: false, message: "",
+                    scan: { phase: "consent", picked: [], findings: [], removed: new Set(), saved: 0 } };
     root = h("div", { class: "setup", role: "dialog", "aria-modal": "true", "aria-label": "Set up Jarvis" });
     layer.append(root);
+    opening = false;
 
     const skip = async () => { try { await app.api("/api/onboarding/skip", { method: "POST", body: "{}" }); } catch (e) { /* closing anyway */ } close(); };
-    const stepsTotal = info.cards.length + 2;      // welcome, the cards, the previews
+    const stepsTotal = info.cards.length + 3;      // welcome, the cards, the look-around, the previews
 
     const frame = (...children) => {
       clear(root);
@@ -36,7 +46,7 @@ export function createOnboarding(app) {
       const first = root.querySelector("button");
       if (first) first.focus();
     };
-    const progress = () => h("div", { class: "setup-progress quiet", "aria-live": "polite" }, `Step ${state.step + 1} of ${stepsTotal}`);
+    const progress = () => h("div", { class: "setup-progress quiet", "aria-live": "polite" }, scanOnly ? "Look around" : `Step ${state.step + 1} of ${stepsTotal}`);
 
     function welcome() {
       frame(
@@ -118,9 +128,106 @@ export function createOnboarding(app) {
       try {
         await app.api("/api/onboarding/answers", { method: "POST", body: JSON.stringify(answers) });
       } catch (e) { state.message = "I could not save your answers: " + e.message; }
-      state.step = info.cards.length + 1;
-      state.seed = 0;
+      state.step = scanStep;
       render();
+    }
+
+    // ----- the look-around: pick what may be looked at, see what was found, remove anything, then save -----
+    const afterScan = () => {
+      if (scanOnly) { close(); return; }
+      state.step = scanStep + 1; state.seed = 0; state.previews = null; render();
+    };
+
+    function scanConsent() {
+      const s = state.scan;
+      const list = h("div", { class: "scan-options" });
+      for (const category of scanInfo.categories) {
+        list.append(h("div", { class: "scan-option" },
+          h("button", { class: "chip", type: "button", "aria-pressed": s.picked.includes(category.id) ? "true" : "false", disabled: state.busy,
+            onclick: () => { s.picked = s.picked.includes(category.id) ? s.picked.filter((x) => x !== category.id) : [...s.picked, category.id]; render(); } }, category.label),
+          h("p", { class: "quiet small" }, category.help)));
+      }
+      frame(
+        progress(),
+        h("h1", {}, "Want me to look around?"),
+        h("p", { class: "setup-lead" }, "I can notice what is on this computer so you do not have to type it all. I only read names and counts, never what is inside your files, and nothing leaves this computer. You will see everything I found and can remove any of it before it is saved."),
+        list,
+        state.busy ? h("p", { class: "quiet" }, "Looking around...") : null,
+        h("div", { class: "setup-message", role: "status" }, state.message),
+        h("div", { class: "setup-actions" },
+          h("button", { class: "btn primary", type: "button", disabled: state.busy || !s.picked.length, onclick: startScan }, "Look around"),
+          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: afterScan }, scanOnly ? "Cancel" : "Not now")),
+      );
+    }
+
+    async function startScan() {
+      const s = state.scan;
+      state.busy = true; state.message = ""; render();
+      try {
+        const data = await app.api("/api/scan/start", { method: "POST", body: JSON.stringify({ categories: s.picked }) });
+        s.findings = data.findings; s.removed = new Set(); s.phase = "review";
+      } catch (e) { state.message = "The look-around did not work: " + e.message; }
+      state.busy = false; render();
+    }
+
+    function scanReview() {
+      const s = state.scan;
+      const kept = s.findings.filter((f) => !s.removed.has(f.id));
+      const groups = h("div", { class: "scan-groups" });
+      for (const category of scanInfo.categories) {
+        const rows = s.findings.filter((f) => f.category === category.id);
+        if (!rows.length) continue;
+        groups.append(h("section", { class: "scan-group" },
+          h("h2", {}, category.label),
+          rows.map((f) => h("div", { class: "scan-row" + (s.removed.has(f.id) ? " removed" : "") },
+            h("div", {}, h("strong", {}, f.kind === "style" ? (f.value === "scheme:dark" ? "Dark mode" : "Light mode") : f.kind === "interest" ? "Interest: " + f.value : f.kind === "work" ? "Work: " + f.value : f.value), h("div", { class: "quiet small" }, f.detail)),
+            h("button", { class: "chip", type: "button", "aria-pressed": s.removed.has(f.id) ? "false" : "true", disabled: state.busy,
+              onclick: () => { if (s.removed.has(f.id)) s.removed.delete(f.id); else s.removed.add(f.id); render(); } }, s.removed.has(f.id) ? "Removed" : "Keep")))));
+      }
+      frame(
+        progress(),
+        h("h1", {}, s.findings.length ? "Here is what I found" : "I did not find anything I recognise"),
+        h("p", { class: "setup-lead" }, s.findings.length
+          ? "Nothing is saved yet. Remove anything you do not want, then save the rest to your profile. You can see or delete them later by saying 'my profile' or 'forget scan'."
+          : "That is fine. You can tell me what you like in the setup instead."),
+        groups,
+        h("div", { class: "setup-message", role: "status" }, state.message),
+        h("div", { class: "setup-actions" },
+          s.findings.length
+            ? h("button", { class: "btn primary", type: "button", disabled: state.busy || !kept.length, onclick: saveScan }, `Save ${kept.length} to my profile`)
+            : h("button", { class: "btn primary", type: "button", onclick: afterScan }, "Continue"),
+          s.findings.length ? h("button", { class: "btn", type: "button", disabled: state.busy, onclick: cancelScan }, "Save nothing") : null),
+      );
+    }
+
+    async function saveScan() {
+      const s = state.scan;
+      state.busy = true; render();
+      try {
+        const data = await app.api("/api/scan/commit", { method: "POST", body: JSON.stringify({ keep: s.findings.filter((f) => !s.removed.has(f.id)).map((f) => f.id) }) });
+        s.saved = data.added; s.phase = "saved";
+      } catch (e) { state.message = "I could not save: " + e.message; }
+      state.busy = false; render();
+    }
+
+    async function cancelScan() {
+      try { await app.api("/api/scan/cancel", { method: "POST", body: "{}" }); } catch (e) { /* nothing was saved anyway */ }
+      afterScan();
+    }
+
+    function scanSaved() {
+      frame(
+        progress(),
+        h("h1", {}, state.scan.saved ? `Saved ${state.scan.saved} to your profile` : "Nothing was saved"),
+        h("p", { class: "setup-lead" }, "Say 'my profile' any time to see what I know and where it came from, or 'forget scan' to remove everything I learned by looking around."),
+        h("div", { class: "setup-actions" }, h("button", { class: "btn primary", type: "button", onclick: afterScan }, scanOnly ? "Done" : "Show me my screens")),
+      );
+    }
+
+    function scanScreen() {
+      if (state.scan.phase === "review") scanReview();
+      else if (state.scan.phase === "saved") scanSaved();
+      else scanConsent();
     }
 
     // ----- previews -----
@@ -203,7 +310,7 @@ export function createOnboarding(app) {
         state.busy && !data ? h("p", { class: "quiet" }, "Making your screens...") : grid,
         h("div", { class: "setup-message", role: "status" }, state.message),
         h("div", { class: "setup-actions" },
-          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => { state.step -= 1; state.previews = null; render(); } }, "Back"),
+          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => { state.step = info.cards.length; state.previews = null; render(); } }, "Back"),
           h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => { state.seed += 1; loadPreviews(); } }, "Shuffle the rest"),
           h("button", { class: "btn quiet-btn", type: "button", disabled: state.busy, onclick: skip }, "Skip for now")),
       );
@@ -213,6 +320,7 @@ export function createOnboarding(app) {
       if (!root) return;
       if (state.step === 0) welcome();
       else if (state.step <= info.cards.length) card();
+      else if (state.step === scanStep) scanScreen();
       else { if (!state.previews && !state.busy) { loadPreviews(); return; } previews(); }
     }
     render();

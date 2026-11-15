@@ -20,6 +20,7 @@ import conversation_learning
 import computer
 import module_host
 import onboarding
+import scan
 import userprofile
 import ui_spec
 import records
@@ -63,6 +64,7 @@ HELP_LINES = (
     "             add app league of legends  |  my apps  |  computer  |  allow site op.gg",
     "Modules:     modules  |  add module league news  |  remove module music",
     "Setup:       setup (choose a look and panels again)  |  skip setup",
+    "Profile:     scan (let Jarvis look around, you review it)  |  my profile  |  forget scan  |  forget fact f12",
     "Voice:       voice on  |  voice off  |  quit",
 )
 
@@ -93,6 +95,8 @@ class JarvisService:
         # What Jarvis knows about the person (every fact shows where it came from) and the first-run setup state.
         self.profile = profile if profile is not None else userprofile.Profile()
         self.onboarding = onboarding.Onboarding(self.profile, onboarding_file)
+        self.scan_env = None            # the real computer, unless a test gives a fake one
+        self._scan_pending = None       # what the last look-around found, waiting for the person to review it
         # Called after the voice or speed changed, so a client with a speaker can rebuild its voice.
         self.on_voice_changed = lambda: None
 
@@ -437,6 +441,69 @@ class JarvisService:
             return "Okay, I skipped setup. Say 'setup' any time to do it."
         return None
 
+    # ---------- looking around this computer (consented, reviewed) ----------
+    def scan_info(self) -> dict:
+        return {"categories": [{"id": k, "label": v["label"], "help": v["help"]} for k, v in scan.CATEGORIES.items()]}
+
+    def scan_start(self, categories) -> dict:
+        """Looks only at what was picked and returns the findings. Nothing is saved until scan_commit."""
+        findings = scan.run(categories, self.scan_env)
+        self._scan_pending = {f["id"]: f for f in findings}
+        self.bus.publish("scan.done", count=len(findings))
+        return {"ok": True, "findings": findings}
+
+    def scan_commit(self, keep) -> dict:
+        """Saves the findings the person kept. Only ids from the last look-around count; no text comes from the screen."""
+        pending = self._scan_pending or {}
+        wanted = []
+        for fid in keep if isinstance(keep, list) else []:
+            if isinstance(fid, str) and fid in pending and fid not in wanted:
+                wanted.append(fid)
+        added = 0
+        for fid in wanted:
+            f = pending[fid]
+            ok, _ = self.profile.add(f["kind"], f["value"], "scan:" + f["category"], weight=scan.WEIGHT, note=f["detail"])
+            added += 1 if ok else 0
+        self._scan_pending = None
+        return {"ok": True, "added": added}
+
+    def scan_cancel(self) -> None:
+        self._scan_pending = None
+
+    def handle_profile_command(self, text: str):
+        lowered = text.lower().strip(" .!?")
+        if lowered in ("scan", "scan my computer", "scan this computer", "look around", "let jarvis look around"):
+            self.bus.publish("scan.open")
+            return "The look-around is open on the screen. You choose what I may look at and review everything before it is saved."
+        if lowered in ("my profile", "profile", "what do you know about me", "what do you know about me?"):
+            facts = sorted(self.profile.facts(), key=lambda f: (f["kind"], f["value"].lower()))
+            if not facts:
+                return "I do not know anything about you yet. Say 'setup' to tell me, or 'scan' to let me look around."
+            lines = ["What I know (say 'forget fact f1' to remove one, 'forget scan' to remove everything I saw):"]
+            for f in facts[:60]:
+                how = ", ".join("you told me" if s == "stated" else "from our chat" if s == "chat" else "I noticed" if s == "learned"
+                                else "look-around: " + s[5:].replace("_", " ") for s in f["sources"])
+                lines.append(f"  {f['id']}  {f['kind']}: {f['value']}  ({how})")
+            if len(facts) > 60:
+                lines.append(f"  ... and {len(facts) - 60} more")
+            return "\n".join(lines)
+        if lowered in ("forget scan", "forget what you scanned", "forget the scan", "forget what you saw"):
+            sources = sorted({s for f in self.profile.facts() for s in f["sources"] if s.startswith("scan:")})
+            removed = []
+            for source in sources:
+                removed += self.profile.delete_source(source)
+            return f"Forgot {len(set(removed))} thing(s) I learned by looking around." if removed else "I have nothing from a look-around to forget."
+        match = re.match(r"^forget (?:fact|profile)\s+(f\d+)$", lowered)
+        if match:
+            fid = match.group(1)
+            facts = {f["id"]: f for f in self.profile.facts()}
+            if fid not in facts:
+                return "I do not have a fact with that number. Say 'my profile' to see them."
+            removed = self.profile.delete(fid)
+            extra = len(removed) - 1
+            return f"Forgot '{facts[fid]['value']}'" + (f" and {extra} thing(s) concluded from it." if extra else ".")
+        return None
+
     # ---------- modules ----------
     def add_module(self, name: str, approved: bool = False):
         """Turns a module on and puts its panel on the screen. Returns (ok, message)."""
@@ -545,7 +612,7 @@ class JarvisService:
             return {"quit": False}
 
         handlers = (self.handle_speech_command, self.handle_persona_command, self.handle_location_command, self.handle_interest_command,
-                    self.handle_permission_command, self.handle_computer_command, self.handle_setup_command, self.handle_module_command, self.handle_memory_command,
+                    self.handle_permission_command, self.handle_computer_command, self.handle_setup_command, self.handle_profile_command, self.handle_module_command, self.handle_memory_command,
                     self.handle_agent_command)
         for handler in handlers:
             reply = handler(question)

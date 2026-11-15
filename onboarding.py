@@ -205,6 +205,9 @@ def _theme_scores(facts):
             scores[INTEREST_THEME[value]] += 2.0 * weight
         elif f["kind"] == "work" and value in WORK_THEME:
             scores[WORK_THEME[value]] += 1.5 * weight
+        elif f["kind"] == "style" and value in ("scheme:light", "scheme:dark"):
+            for name in (("sky", "studio") if value.endswith("light") else ("graphite", "ocean")):
+                scores[name] += 0.4
         elif f["kind"] == "style" and value.startswith("mood:"):
             order = MOOD_THEMES.get(value[5:], ())
             for rank, name in enumerate(order):

@@ -257,6 +257,31 @@ def create_app(service, approver: WebApprover, token: str, port: int, ui_dir: Pa
         await asyncio.to_thread(service.setup_skip)
         return {"ok": True}
 
+    # ----- looking around this computer: pick, scan, review, then save (nothing is saved before the review) -----
+    @app.get("/api/scan")
+    async def scan_info():
+        return service.scan_info()
+
+    @app.post("/api/scan/start")
+    async def scan_start(request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        categories = body.get("categories") if isinstance(body.get("categories"), list) else []
+        return await asyncio.to_thread(service.scan_start, [c for c in categories if isinstance(c, str)])
+
+    @app.post("/api/scan/commit")
+    async def scan_commit(request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        return await asyncio.to_thread(service.scan_commit, body.get("keep"))
+
+    @app.post("/api/scan/cancel")
+    async def scan_cancel():
+        await asyncio.to_thread(service.scan_cancel)
+        return {"ok": True}
+
     @app.get("/api/history")
     async def history_list():
         return {"points": await asyncio.to_thread(ui_spec.list_history)}

@@ -37,7 +37,7 @@ def check(label, condition):
 def good():
     return modules.finalize({
         "v": 1, "family": "league-news", "title": "League news", "tags": ["gaming"],
-        "needs": {"sources": [{"block": "rss", "hosts": ["leagueoflegends.com"]}], "actions": []},
+        "needs": {"sources": [{"block": "rss", "hosts": ["leagueoflegends.com"], "url": "https://www.leagueoflegends.com/en-us/news/rss.xml"}], "actions": []},
         "pipeline": [{"block": "limit", "n": 8}],
         "view": {"type": "feed", "density": "compact", "show": ["title", "date"]},
         "refresh": "30m", "offline": "show-last",
@@ -80,7 +80,7 @@ bad("module: an unknown source block is refused", lambda m: m["needs"]["sources"
 bad("module: an unknown step block is refused", lambda m: m["pipeline"].append({"block": "run", "cmd": "dir"}), "unknown step")
 bad("module: an unknown view is refused", lambda m: m["view"].update({"type": "iframe"}), "view")
 bad("module: an unknown action is refused", lambda m: m["needs"]["actions"].append("delete_file"), "Unknown action")
-bad("module: an unknown setting on a source is refused", lambda m: m["needs"]["sources"][0].update({"url": "https://x.com"}), "unknown setting")
+bad("module: an unknown setting on a source is refused", lambda m: m["needs"]["sources"][0].update({"cmd": "x"}), "unknown setting")
 bad("module: too many steps are refused", lambda m: m.update({"pipeline": [{"block": "limit", "n": 5}] * 9}), "at most")
 bad("module: a step setting out of range is refused", lambda m: m["pipeline"][0].update({"n": 5000}), "bad value")
 bad("module: a step setting of the wrong type is refused", lambda m: m["pipeline"][0].update({"n": "8"}), "bad value")
@@ -90,6 +90,19 @@ bad("module: an over-long title is refused", lambda m: m.update({"title": "x" * 
 bad("module: refreshing every minute is refused", lambda m: m.update({"refresh": "1m"}), "Refresh")
 bad("module: a made-up refresh is refused", lambda m: m.update({"refresh": "soon"}), "Refresh")
 bad("module: fit weight out of range is refused", lambda m: m["fit"].update({"weight": 4}), "weight")
+
+# feed addresses
+for label, address in [("http", "http://leagueoflegends.com/rss"), ("another site", "https://evil.com/rss"), ("a look-alike", "https://notleagueoflegends.com/rss"),
+                       ("a password", "https://u:p@leagueoflegends.com/rss"), ("a port", "https://leagueoflegends.com:8080/rss"),
+                       ("a space", "https://leagueoflegends.com/a b"), ("very long", "https://leagueoflegends.com/" + "a" * 400), ("not text", 5)]:
+    bad(f"feed address: {label} is refused", lambda m, a=address: m["needs"]["sources"][0].update({"url": a}), "address")
+bad("feed address: a feed with no address is refused", lambda m: m["needs"]["sources"][0].pop("url"), "needs an address")
+sub = good()
+sub["needs"]["sources"][0]["url"] = "https://www.leagueoflegends.com/feed"
+check("feed address: a sub-site of its own site is fine", modules.check(modules.finalize(sub))[0] is not None)
+local_url = good()
+local_url["needs"]["sources"] = [{"block": "folder_list", "paths": ["pictures"], "url": "https://x.com"}]
+check("feed address: a folder source cannot have an address", modules.check(modules.finalize(local_url))[0] is None)
 
 # hosts and folders
 for label, host in [("an IP address", "192.168.1.5"), ("localhost", "localhost"), ("a wildcard", "*.example.com"),
@@ -162,7 +175,7 @@ space = {
     "view.columns": [1, 2, 3, 4, 5, 6],
     "view.size": ["small", "medium", "large"],
     "refresh": ["5m", "10m", "15m", "30m", "1h", "2h"],
-    "pipeline.0.n": [3, 5, 8, 10, 12, 15, 20, 30, 40, 50],
+    "pipeline.1.n": [3, 5, 8, 10, 12, 15, 20, 30, 40, 50],
 }
 t0 = time.time()
 variants = modules.generate_variants(template, space)
@@ -174,7 +187,7 @@ check("variants: making them is fast", took < 20)
 check("variants: they all keep the same permissions as the parent", all(modules.check(v)[2]["level"] == "read_public" for v in variants[:50]))
 again = modules.generate_variants(template, space)
 check("variants: making them again gives the same ids in the same order", [v["id"] for v in again] == [v["id"] for v in variants])
-broken = modules.generate_variants(template, {"view.columns": [1, 99, "x"], "pipeline.7.n": [1]})
+broken = modules.generate_variants(template, {"view.columns": [1, 99, "x"], "pipeline.9.n": [1]})
 check("variants: impossible combinations are skipped, not crashed on", broken == [])
 mixed = modules.generate_variants(template, {"view.columns": [1, 99, 2]})
 check("variants: only the valid values survive", len(mixed) == 2)

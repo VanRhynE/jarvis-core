@@ -18,6 +18,8 @@ from datetime import datetime
 
 import conversation_learning
 import computer
+import module_host
+import ui_spec
 import records
 import session
 import settings
@@ -56,6 +58,7 @@ HELP_LINES = (
     "Location:    location: Parys, South Africa",
     "Permissions: devices  |  permission: lounge tv = ask",
     "Computer:    create a folder called X on the desktop  |  open desktop  |  launch league of legends",
+    "Modules:     modules  |  add module league news  |  remove module music",
     "             add app league of legends  |  my apps  |  computer  |  allow site op.gg",
     "Voice:       voice on  |  voice off  |  quit",
 )
@@ -68,7 +71,7 @@ def _default_invoke(state: dict) -> dict:
 
 
 class JarvisService:
-    def __init__(self, bus=None, persona=None, invoke=None, approver=None, save_persona_fn=None):
+    def __init__(self, bus=None, persona=None, invoke=None, approver=None, save_persona_fn=None, modules_host=None):
         self.bus = bus or EventBus()
         self.persona = persona if persona is not None else load_persona()
         self.conversation = session.Conversation()
@@ -82,10 +85,20 @@ class JarvisService:
         self._lock = threading.Lock()
         # Suggested changes to the screen (the Engineer will use this); nothing changes until approved.
         self.ui_proposals = ProposalBox(self.bus)
+        # The checked module recipes and their data; the panels on the screen read from here.
+        self.modules = modules_host or module_host.ModuleHost(interests=self._interest_words)
         # Called after the voice or speed changed, so a client with a speaker can rebuild its voice.
         self.on_voice_changed = lambda: None
 
     # ---------- small helpers ----------
+    @staticmethod
+    def _interest_words():
+        try:
+            from interests import top_topics
+            return [topic for topic, _ in top_topics(20)]
+        except Exception:  # noqa: BLE001 - ranking by interest is a nicety, never a reason to fail
+            return []
+
     @property
     def name(self) -> str:
         return self.persona["name"]
@@ -348,6 +361,72 @@ class JarvisService:
             return "Okay, I left it as it was."
         return self.run_computer_plan(intent.plan)
 
+    # ---------- modules ----------
+    def add_module(self, name: str, approved: bool = False):
+        """Turns a module on and puts its panel on the screen. Returns (ok, message)."""
+        ok, message, mid = self.modules.enable(name, approved)
+        if not ok:
+            return False, message
+        entry = self.modules.catalogue[mid]
+        family = entry["manifest"]["family"]
+        panel_id = ("mod-" + family)[:40]
+        layout, _ = ui_spec.load_layout()
+        panels = [p for p in layout["panels"] if p["id"] != panel_id]
+        panels.append({"id": panel_id, "type": "module", "title": entry["manifest"]["title"], "slot": "side",
+                       "options": {"family": family}})
+        saved, saved_message, _ = ui_spec.save_user_layout({**layout, "panels": panels})
+        if not saved:
+            self.modules.disable(name)
+            return False, saved_message
+        self.bus.publish("ui.changed", what="layout")
+        return True, f"{message} It is on your screen now."
+
+    def remove_module(self, name: str):
+        ok, message, mid = self.modules.disable(name)
+        if not ok:
+            return False, message
+        family = self.modules.catalogue[mid]["manifest"]["family"]
+        panel_id = ("mod-" + family)[:40]
+        layout, _ = ui_spec.load_layout()
+        panels = [p for p in layout["panels"] if p["id"] != panel_id]
+        if len(panels) != len(layout["panels"]):
+            saved, saved_message, _ = ui_spec.save_user_layout({**layout, "panels": panels})
+            if not saved:
+                return False, saved_message
+            self.bus.publish("ui.changed", what="layout")
+        return True, message
+
+    def handle_module_command(self, text: str):
+        lowered = text.lower().strip(" .!?")
+        if lowered in ("modules", "my modules", "list modules", "show modules", "what modules do you have"):
+            rows = self.modules.status()
+            if not rows:
+                return "I have no modules yet."
+            lines = ["Modules (say 'add module NAME' or 'remove module NAME'):"]
+            for row in rows:
+                state = "on" if row["enabled"] else ("ready" if row["auto_ok"] else "needs approval")
+                lines.append(f"  {row['title']}  [{state}]  - {row['needs']}")
+            return "\n".join(lines)
+        match = re.match(r"^(?:please\s+)?(add|remove|turn on|turn off)\s+(?:the\s+)?(.+?)\s+module$", lowered) \
+            or re.match(r"^(?:please\s+)?(add|remove)\s+module[: ]\s*(.+)$", lowered)
+        if not match:
+            return None
+        verb, name = match.group(1), match.group(2)
+        if verb in ("remove", "turn off"):
+            return self.remove_module(name)[1]
+        mid = self.modules.find(name)
+        if mid is None:
+            return "I do not have a module called that. Say 'modules' to see the list."
+        entry = self.modules.catalogue[mid]
+        approved = False
+        if not entry["permissions"]["auto_ok"]:
+            title = entry["manifest"]["title"]
+            if not self.approve("add a module", title,
+                                question=f"Add '{title}'? It will {self.modules.describe_needs(mid)}.", typed_only=False):
+                return "Okay, I did not add it."
+            approved = True
+        return self.add_module(name, approved)[1]
+
     def handle_memory_command(self, text: str):
         return handle_memory_text(text)
 
@@ -390,7 +469,7 @@ class JarvisService:
             return {"quit": False}
 
         handlers = (self.handle_speech_command, self.handle_persona_command, self.handle_location_command, self.handle_interest_command,
-                    self.handle_permission_command, self.handle_computer_command, self.handle_memory_command,
+                    self.handle_permission_command, self.handle_computer_command, self.handle_module_command, self.handle_memory_command,
                     self.handle_agent_command)
         for handler in handlers:
             reply = handler(question)

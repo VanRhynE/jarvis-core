@@ -204,6 +204,20 @@ def create_app(service, approver: WebApprover, token: str, port: int, ui_dir: Pa
         ok, message = await asyncio.to_thread(service.ui_proposals.answer, pid, body.get("approved") is True)
         return JSONResponse({"ok": ok, "message": message}, status_code=200 if ok else 400)
 
+    @app.get("/api/modules")
+    async def modules_list():
+        return {"modules": await asyncio.to_thread(service.modules.status), "notes": service.modules.notes}
+
+    @app.get("/api/modules/{key}/data")
+    async def module_data(key: str):
+        return await asyncio.to_thread(service.modules.data, key)
+
+    @app.post("/api/modules/{key}/enable")
+    async def module_enable(key: str):
+        # Only modules that need no approval can be turned on from the screen; the others go through the chat.
+        ok, message = await asyncio.to_thread(service.add_module, key, False)
+        return JSONResponse({"ok": ok, "message": message}, status_code=200 if ok else 400)
+
     @app.get("/api/history")
     async def history_list():
         return {"points": await asyncio.to_thread(ui_spec.list_history)}

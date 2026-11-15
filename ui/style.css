@@ -188,3 +188,18 @@ html[data-motion=reduced] *, html[data-motion=reduced] *::before, html[data-moti
 #approval-layer .approval button.yes { background: #1a6fd4; color: #ffffff; }
 #approval-layer .approval button.no { background: #ffffff; color: #1a6fd4; }
 #approval-layer .approval button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ---------- modules ---------- */
+.mod-note { font-size: 12.5px; min-height: 0; margin-bottom: 6px; }
+.mod-note:empty { display: none; }
+.mod-list { list-style: none; margin: 0; padding: 0; }
+.mod-list li { display: flex; flex-direction: column; gap: 1px; padding: calc(7px * var(--density)) 0; border-top: 1px solid var(--panel-edge); }
+.mod-list li:first-child { border-top: 0; padding-top: 0; }
+.mod-title { color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
+a.mod-title:hover { color: var(--accent); text-decoration: underline; }
+.mod-meta { font-size: 12px; }
+.mod-grid { display: grid; gap: calc(12px * var(--density)); grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.mod-grid.cols-1 { grid-template-columns: minmax(0, 1fr); }
+.mod-card { background: var(--panel); border: 1px solid var(--panel-edge); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mod-summary { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.mod-launch { text-align: center; overflow-wrap: anywhere; border-radius: var(--radius); padding: 10px 12px; }

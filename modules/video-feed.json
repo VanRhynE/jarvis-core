@@ -12,7 +12,8 @@
     "block": "rss",
     "hosts": [
      "youtube.com"
-    ]
+    ],
+    "url": "https://www.youtube.com/feeds/videos.xml"
    }
   ],
   "actions": []

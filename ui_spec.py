@@ -34,7 +34,7 @@ HISTORY_KEEP = 30
 MAX_PANELS = 30
 MAX_THEME_TOKENS = 40
 
-KNOWN_WIDGETS = ("chat", "evidence", "status", "face", "settings", "text")
+KNOWN_WIDGETS = ("chat", "evidence", "status", "face", "settings", "text", "module")
 SLOTS = ("top", "main", "side")
 MODES = ("simple", "expert")
 

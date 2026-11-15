@@ -21,6 +21,7 @@ import hashlib
 import itertools
 import json
 import re
+from urllib.parse import urlparse
 
 MANIFEST_VERSION = 1
 MAX_MANIFEST_BYTES = 8000
@@ -28,14 +29,15 @@ MAX_PIPELINE = 8
 MAX_TAGS = 12
 MAX_HOSTS = 5
 MAX_PATHS = 3
+MAX_URL = 300
 
 LEVELS = ["none", "read_public", "read_local", "read_account", "act"]
 
 # Sources: where the data comes from.
 SOURCES = {
     "static": {"level": "none"},
-    "rss": {"level": "read_public", "hosts": True},
-    "api": {"level": "read_public", "hosts": True},
+    "rss": {"level": "read_public", "hosts": True, "url": True},
+    "api": {"level": "read_public", "hosts": True, "url": True},
     "folder_list": {"level": "read_local", "paths": True},
     "file_meta": {"level": "read_local", "paths": True},
     "calendar": {"level": "read_account"},
@@ -193,13 +195,24 @@ def check(manifest):
             errors.append(f"{where}: unknown source block.")
             continue
         spec = SOURCES[src["block"]]
-        allowed = {"block"} | ({"hosts"} if spec.get("hosts") else set()) | ({"paths"} if spec.get("paths") else set())
+        allowed = ({"block"} | ({"hosts"} if spec.get("hosts") else set()) | ({"paths"} if spec.get("paths") else set())
+                   | ({"url"} if spec.get("url") else set()))
         extra = set(src) - allowed
         if extra:
             errors.append(f"{where}: unknown setting '{sorted(extra)[0]}'.")
         raise_level(spec["level"])
         if spec.get("hosts"):
-            derived["hosts"] += _hosts(src.get("hosts"), errors, where)
+            declared = _hosts(src.get("hosts"), errors, where)
+            derived["hosts"] += declared
+            if "url" in src:
+                address = src["url"]
+                parsed = urlparse(address) if isinstance(address, str) and len(address) <= MAX_URL else None
+                if not (parsed and parsed.scheme == "https" and not parsed.username and not parsed.password
+                        and parsed.port in (None, 443) and any((parsed.hostname or "").lower() == d or (parsed.hostname or "").lower().endswith("." + d) for d in declared)
+                        and not re.search(r"\s|[\x00-\x1f]", address)):
+                    errors.append(f"{where}: the address must be an https address on one of its own web sites.")
+            elif src["block"] == "rss":
+                errors.append(f"{where}: a feed needs an address.")
         if spec.get("paths"):
             derived["paths"] += _paths(src.get("paths"), errors, where)
         if spec["level"] == "read_account":

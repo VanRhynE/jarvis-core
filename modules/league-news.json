@@ -11,20 +11,34 @@
    {
     "block": "rss",
     "hosts": [
-     "leagueoflegends.com"
-    ]
+     "dexerto.com"
+    ],
+    "url": "https://www.dexerto.com/feed/"
+   },
+   {
+    "block": "rss",
+    "hosts": [
+     "esportsinsider.com"
+    ],
+    "url": "https://esportsinsider.com/feed"
    }
   ],
   "actions": []
  },
  "pipeline": [
   {
+   "block": "filter",
+   "field": "title",
+   "contains": "league"
+  },
+  {
    "block": "limit",
    "n": 8
   },
   {
-   "block": "rank",
-   "by": "recency"
+   "block": "sort",
+   "by": "date",
+   "order": "desc"
   }
  ],
  "view": {

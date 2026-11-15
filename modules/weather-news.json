@@ -11,7 +11,8 @@
     "block": "api",
     "hosts": [
      "api.open-meteo.com"
-    ]
+    ],
+    "url": "https://api.open-meteo.com/v1/forecast"
    }
   ],
   "actions": []

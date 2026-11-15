@@ -55,7 +55,7 @@ async function setSetting(key, value) {
   }
 }
 
-const ctx = { store, on: widgetOn, send, setSetting, connected };
+const ctx = { store, on: widgetOn, send, setSetting, connected, api };
 
 // ---------- themes ----------
 function applyTheme() {

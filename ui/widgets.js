@@ -288,6 +288,90 @@ export function textWidget(body, panel) {
   body.append(h("div", {}, String((panel.options && panel.options.text) || "")));
 }
 
+// ---------- module (a checked recipe, drawn from plain items) ----------
+// Everything in an item came from outside, so it is only ever set as text. A link is used only if it is https.
+const safeHref = (value) => {
+  try {
+    const u = new URL(String(value));
+    return u.protocol === "https:" && !u.username && !u.password ? u.href : null;
+  } catch (e) { return null; }
+};
+const shortDate = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString([], { day: "numeric", month: "short" });
+};
+
+export function moduleWidget(body, panel, ctx) {
+  const family = String((panel.options && panel.options.family) || "");
+  const head = h("div", { class: "mod-note quiet", "aria-live": "polite" });
+  const list = h("div", { class: "mod-body" });
+  body.append(head, list);
+
+  const itemLink = (item, className) => {
+    const href = safeHref(item.link);
+    return href
+      ? h("a", { class: className, href, target: "_blank", rel: "noopener noreferrer" }, item.title)
+      : h("span", { class: className }, item.title);
+  };
+
+  const draw = (data) => {
+    clear(list);
+    const view = (data.view && data.view.type) || "feed";
+    const cols = Math.min(6, Math.max(1, Number(data.view && data.view.columns) || 2));
+    const items = Array.isArray(data.items) ? data.items : [];
+    const notes = [];
+    if (data.stale) notes.push("Showing an older copy.");
+    for (const n of data.notes || []) notes.push(String(n));
+    head.textContent = notes.join(" ");
+    if (!items.length) {
+      list.append(h("div", { class: "placeholder" }, data.message || (notes.length ? "Nothing to show right now." : "Nothing here yet.")));
+      return;
+    }
+    if (view === "launcher") {
+      const grid = h("div", { class: `mod-grid cols-${Math.min(cols, 4)}` });
+      for (const item of items) {
+        if (!item.command) continue;
+        grid.append(h("button", { class: "btn mod-launch", type: "button", onclick: () => ctx.send(String(item.command)) }, item.title));
+      }
+      list.append(grid);
+    } else if (view === "cards" || view === "grid" || view === "gallery") {
+      const grid = h("div", { class: `mod-grid cols-${cols}` });
+      for (const item of items) {
+        grid.append(h("article", { class: "mod-card" },
+          itemLink(item, "mod-title"),
+          item.summary ? h("p", { class: "mod-summary quiet" }, item.summary) : null,
+          h("div", { class: "mod-meta quiet" }, [item.source, shortDate(item.date)].filter(Boolean).join("  ")),
+        ));
+      }
+      list.append(grid);
+    } else {
+      const ul = h("ul", { class: "mod-list" });
+      for (const item of items) {
+        ul.append(h("li", {},
+          itemLink(item, "mod-title"),
+          h("span", { class: "mod-meta quiet" }, [item.source, shortDate(item.date)].filter(Boolean).join("  ")),
+        ));
+      }
+      list.append(ul);
+    }
+  };
+
+  let stopped = false;
+  const load = async () => {
+    if (stopped || !body.isConnected) { stopped = true; return; }
+    try {
+      draw(await ctx.api("/api/modules/" + encodeURIComponent(family) + "/data"));
+    } catch (error) {
+      clear(list);
+      head.textContent = "";
+      list.append(h("div", { class: "placeholder" }, "This module could not be loaded right now."));
+    }
+    if (!stopped) setTimeout(load, 5 * 60 * 1000);
+  };
+  setTimeout(load, 0);   // the panel is added to the page just after this function returns
+  if (family === "launcher") ctx.on("approval.resolved", () => setTimeout(() => { if (!stopped) load(); }, 300));
+}
+
 // ---------- what the renderer shows for a panel type it does not know ----------
 export function placeholderWidget(body, panel) {
   body.append(h("div", { class: "placeholder" },
@@ -301,4 +385,5 @@ export const WIDGETS = {
   face: faceWidget,
   settings: settingsWidget,
   text: textWidget,
+  module: moduleWidget,
 };

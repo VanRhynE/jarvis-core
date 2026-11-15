@@ -255,6 +255,16 @@ check("loop: a cut-off answer ends at a full sentence", out["answer"] == "First 
 out = agent.run_agent("think", [], llm=ScriptedLLM([say("<think>hmm</think>The answer is yes.")]))
 check("loop: hidden thinking is removed", out["answer"] == "The answer is yes.")
 
+# answers that should have used a tool
+for q in ["what's the news about space?", "turn on the lounge tv", "will it rain tomorrow?", "what is 15% of 849.99?"]:
+    check(f"guard: '{q}' answered with no tool is thrown away", raises(lambda q=q: agent.run_agent(q, [], llm=ScriptedLLM([say("Sure, here is something from memory.")])), agent.AgentError))
+nudge_llm = ScriptedLLM([say("From memory: probably sunny."), call("get_weather"), say("Thunderstorms tomorrow.")])
+nudged_out = agent.run_agent("will it rain tomorrow?", [], llm=nudge_llm)
+check("guard: one firm second try is made before giving up", nudged_out["answer"] == "Thunderstorms tomorrow." and nudged_out["evidence"][0]["tools"] == ["get_weather"])
+check("guard: the second try says why", any(isinstance(m, HumanMessage) and "Do not answer from memory" in m.content for m in nudge_llm.seen[1]))
+check("guard: ordinary chat needs no tool", agent.run_agent("tell me a joke", [], llm=ScriptedLLM([say("Why did the chicken...")]))["answer"].startswith("Why"))
+check("guard: a tool call that was refused still counts as an attempt", agent.run_agent("will it rain tomorrow?", [], llm=ScriptedLLM([call("get_weather", {"place": "Parys"}), say("Rain is unlikely.")]))["answer"] == "Rain is unlikely.")
+
 # sources
 llm = ScriptedLLM([call("search_web", {"query": "world cup final 2026"}), say("Spain won 1-0 in extra time [1]. Argentina lost [2].")])
 out = agent.run_agent("who won the world cup", [], llm=llm)

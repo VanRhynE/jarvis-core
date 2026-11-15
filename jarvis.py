@@ -10,6 +10,7 @@ import sounddevice as sd
 
 from events import EventBus
 from permissions import needs_typed_confirmation
+import speech_text
 from service import JarvisService
 from terminal_client import TerminalView
 from voices import get_voice, say
@@ -31,6 +32,15 @@ SERVICE = None
 VIEW = None
 PERSONA = None
 VOICE = None
+
+
+def known_device_names() -> list:
+    try:
+        from devices import device_names
+
+        return list(device_names())
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def wake_word() -> str:
@@ -64,9 +74,10 @@ def transcribe(audio: np.ndarray) -> str:
         audio,
         language="en",
         vad_filter=True,
-        initial_prompt=f"{name}, hey {name}.",
+        initial_prompt=speech_text.vocabulary(name, PERSONA.get("location"), known_device_names()),
     )
-    return " ".join(segment.text.strip() for segment in segments).strip()
+    heard = " ".join(segment.text.strip() for segment in segments).strip()
+    return speech_text.fix_heard(heard)
 
 
 def listen() -> str:

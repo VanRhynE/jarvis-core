@@ -32,8 +32,9 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import ui_proposals
 import ui_spec
-from events import APPROVAL_REQUESTED, NOTICE
+from events import APPROVAL_REQUESTED, NOTICE, UI_CHANGED
 
 MAX_MESSAGE_CHARS = 4000
 APPROVAL_TIMEOUT_SECONDS = 90.0
@@ -131,12 +132,85 @@ def create_app(service, approver: WebApprover, token: str, port: int, ui_dir: Pa
         return {
             "name": service.name,
             "protocol": 1,
-            "settings": {key: _setting(key) for key in ("agent", "ui_theme", "ui_mode")},
+            "settings": {key: _setting(key) for key in ("agent", "ui_theme", "ui_mode", "ui_adapt", "speech")},
         }
 
     @app.get("/api/spec")
-    async def spec():
-        return ui_spec.load_spec()
+    async def spec(request: Request):
+        safe = request.query_params.get("safe") == "1"
+        return await asyncio.to_thread(ui_spec.load_spec, safe)
+
+    async def json_body(request: Request):
+        """The JSON object sent, or an error response. Size-limited."""
+        raw = await request.body()
+        if len(raw) > ui_spec.MAX_PAYLOAD_BYTES:
+            return None, JSONResponse({"ok": False, "message": "That was too large."}, status_code=413)
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            return None, JSONResponse({"ok": False, "message": "That was not valid JSON."}, status_code=400)
+        if not isinstance(body, dict):
+            return None, JSONResponse({"ok": False, "message": "Expected a JSON object."}, status_code=400)
+        return body, None
+
+    async def finish(result, what: str):
+        ok, message = result[0], result[1]
+        notes = result[2] if len(result) > 2 else []
+        if ok:
+            bus.publish(UI_CHANGED, what=what)
+        return JSONResponse({"ok": ok, "message": message, "notes": notes}, status_code=200 if ok else 400)
+
+    @app.post("/api/layout/check")
+    async def layout_check(request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        errors = ui_spec.check_layout_for_save(body.get("layout"))
+        layout, notes = ui_spec.validate_layout(body.get("layout")) if not errors else (None, [])
+        return {"ok": not errors, "errors": errors, "notes": notes, "layout": layout}
+
+    @app.put("/api/layout")
+    async def layout_save(request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        return await finish(await asyncio.to_thread(ui_spec.save_user_layout, body.get("layout")), "layout")
+
+    @app.delete("/api/layout")
+    async def layout_reset():
+        return await finish(await asyncio.to_thread(ui_spec.reset_user_layout), "reset")
+
+    @app.put("/api/theme/{name}")
+    async def theme_save(name: str, request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        return await finish(await asyncio.to_thread(ui_spec.save_user_theme, name, body.get("tokens")), "theme")
+
+    @app.delete("/api/theme/{name}")
+    async def theme_delete(name: str):
+        return await finish(await asyncio.to_thread(ui_spec.delete_user_theme, name), "theme")
+
+    @app.post("/api/proposals/sample")
+    async def proposal_sample():
+        ok, result = await asyncio.to_thread(lambda: service.ui_proposals.propose(**ui_proposals.sample_proposal()))
+        return JSONResponse({"ok": ok, "id" if ok else "message": result}, status_code=200 if ok else 400)
+
+    @app.post("/api/proposals/{pid}/answer")
+    async def proposal_answer(pid: str, request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        ok, message = await asyncio.to_thread(service.ui_proposals.answer, pid, body.get("approved") is True)
+        return JSONResponse({"ok": ok, "message": message}, status_code=200 if ok else 400)
+
+    @app.get("/api/history")
+    async def history_list():
+        return {"points": await asyncio.to_thread(ui_spec.list_history)}
+
+    @app.post("/api/history/{point_id}/restore")
+    async def history_restore(point_id: str):
+        return await finish(await asyncio.to_thread(ui_spec.restore_history, point_id), "restore")
 
     @app.post("/api/settings")
     async def change_setting(request: Request):

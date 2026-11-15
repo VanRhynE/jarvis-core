@@ -1,0 +1,49 @@
+{
+ "v": 1,
+ "family": "calendar",
+ "title": "Calendar",
+ "tags": [
+  "calendar",
+  "planning"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "calendar"
+   }
+  ],
+  "actions": [
+   "add_event"
+  ]
+ },
+ "pipeline": [
+  {
+   "block": "sort",
+   "by": "start",
+   "order": "asc"
+  },
+  {
+   "block": "limit",
+   "n": 10
+  }
+ ],
+ "view": {
+  "type": "timeline",
+  "density": "compact"
+ },
+ "refresh": "15m",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "calendar",
+   "planning",
+   "meetings"
+  ],
+  "work": [
+   "student",
+   "business owner",
+   "manager"
+  ],
+  "weight": 0.6
+ }
+}

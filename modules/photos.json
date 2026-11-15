@@ -1,0 +1,47 @@
+{
+ "v": 1,
+ "family": "photos",
+ "title": "Photo library",
+ "tags": [
+  "photography"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "folder_list",
+    "paths": [
+     "pictures"
+    ]
+   }
+  ],
+  "actions": []
+ },
+ "pipeline": [
+  {
+   "block": "sort",
+   "by": "modified",
+   "order": "desc"
+  },
+  {
+   "block": "limit",
+   "n": 24
+  }
+ ],
+ "view": {
+  "type": "gallery",
+  "columns": 4,
+  "size": "medium"
+ },
+ "refresh": "15m",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "photography",
+   "photos"
+  ],
+  "work": [
+   "photographer"
+  ],
+  "weight": 0.9
+ }
+}

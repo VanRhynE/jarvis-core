@@ -1,4 +1,5 @@
 {
   "agent": true,
-  "ui_theme": "auto"
+  "ui_theme": "my-light",
+  "ui_mode": "simple"
 }

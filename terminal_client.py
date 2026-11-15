@@ -74,16 +74,16 @@ class TerminalView:
         elif kind == COMMAND_REPLY:
             self._show(data["text"])
             if data.get("speak", True):
-                self._say(data["text"])
+                self._say(data.get("spoken", data["text"]))
         elif kind == ANSWER:
             self._show(data["text"])
-            self._say(data["text"])
+            self._say(data.get("spoken", data["text"]))
         elif kind == FAILURE:
             self._show(data["text"])
             self._say(data.get("spoken", ""))
         elif kind == APPROVAL_RESOLVED:
             self._show(data["text"])
-            self._say(data["text"])
+            self._say(data.get("spoken", data["text"]))
         elif kind == LEARNING:
             self.out(data["text"])
         elif kind == SESSION_ENDED:

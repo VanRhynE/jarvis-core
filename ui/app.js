@@ -4,7 +4,9 @@
 // answer them.
 
 import { h, clear } from "/ui/dom.js";
-import { applyProfile, renderLayout } from "/ui/renderer.js";
+import { applyProfile, normalizeLayout, renderLayout } from "/ui/renderer.js";
+import { applyAdaptation, capabilities, planAdaptation } from "/ui/adapt.js";
+import { createChrome } from "/ui/customise.js";
 
 // ---------- token and calls ----------
 const params = new URLSearchParams(location.search);
@@ -28,11 +30,18 @@ async function api(path, options = {}) {
 // ---------- store and listeners ----------
 const store = {
   name: "Jarvis", state: "idle", connection: "connecting",
-  settings: { agent: false, ui_theme: "auto", ui_mode: "simple" }, settingsSchema: [], themes: {}, lastSeq: 0,
+  settings: { agent: false, ui_theme: "auto", ui_mode: "simple", ui_adapt: true }, settingsSchema: [], themes: {}, lastSeq: 0,
+  events: [], safe: false, userThemes: [], userLayout: false,
 };
-const listeners = {};
-const on = (type, fn) => { (listeners[type] ||= []).push(fn); };
-const emit = (type, event) => { for (const fn of listeners[type] || []) { try { fn(event); } catch (e) { console.error(e); } } };
+// Two sets of listeners: the screen's own (they live as long as the page) and the panels' (thrown away and
+// rebuilt whenever the layout is redrawn, then fed the recent events again so no panel starts empty).
+const appListeners = {};
+let widgetListeners = {};
+const on = (type, fn) => { (appListeners[type] ||= []).push(fn); };
+const widgetOn = (type, fn) => { (widgetListeners[type] ||= []).push(fn); };
+const emitTo = (set, type, event) => { for (const fn of set[type] || []) { try { fn(event); } catch (e) { console.error(e); } } };
+const emit = (type, event) => { emitTo(appListeners, type, event); emitTo(widgetListeners, type, event); };
+const EVENT_MEMORY = 500;
 
 let socket = null;
 const connected = () => socket !== null && socket.readyState === WebSocket.OPEN;
@@ -46,7 +55,7 @@ async function setSetting(key, value) {
   }
 }
 
-const ctx = { store, on, send, setSetting, connected };
+const ctx = { store, on: widgetOn, send, setSetting, connected };
 
 // ---------- themes ----------
 function applyTheme() {
@@ -56,6 +65,7 @@ function applyTheme() {
   const tokens = store.themes[name] || store.themes.dark || {};
   for (const [token, value] of Object.entries(tokens)) document.documentElement.style.setProperty(token, value);
   document.documentElement.dataset.theme = name;
+  applyAdaptation(store.settings.ui_adapt !== false, tokens);
   emit("theme", { type: "theme", data: { name } });
 }
 
@@ -106,7 +116,7 @@ on("session.started", (e) => { store.name = e.data.name; document.title = e.data
 on("state", (e) => { store.state = e.data.state; });
 on("settings.changed", (e) => {
   store.settings[e.data.key] = e.data.value;
-  if (e.data.key === "ui_theme") applyTheme();
+  if (e.data.key === "ui_theme" || e.data.key === "ui_adapt") applyTheme();
 });
 
 // ---------- connection ----------
@@ -120,6 +130,10 @@ function connect() {
     try { event = JSON.parse(message.data); } catch (e) { return; }
     if (!event || typeof event.type !== "string") return;     // unknown or malformed: ignore
     store.lastSeq = Math.max(store.lastSeq, event.seq || 0);
+    if (!["approval.requested", "alert", "ui.changed"].includes(event.type)) {
+      store.events.push(event);
+      if (store.events.length > EVENT_MEMORY) store.events.shift();
+    }
     emit(event.type, event);
   });
   socket.addEventListener("close", () => {
@@ -130,12 +144,66 @@ function connect() {
   });
 }
 
+// ---------- the spec, drawing, previews ----------
+const root = document.getElementById("app");
+let spec = null;
+let currentLayout = null;
+let rendered = null;
+const shownNotes = new Set();
+
+function relayout() {
+  if (rendered && currentLayout) applyProfile(rendered, currentLayout, window.innerWidth, store.settings.ui_mode);
+}
+
+function rebuild() {
+  widgetListeners = {};
+  rendered = renderLayout(root, currentLayout, ctx);
+  relayout();
+  for (const event of store.events) emitTo(widgetListeners, event.type, event);
+  emitTo(widgetListeners, "connection", {});
+  emitTo(widgetListeners, "theme", {});
+}
+
+async function loadSpec() {
+  spec = await api("/api/spec" + (store.safe ? "?safe=1" : ""));
+  store.settingsSchema = spec.settings_schema;
+  store.themes = spec.themes;
+  store.userThemes = spec.user.themes;
+  store.userLayout = spec.user.layout;
+  currentLayout = spec.layout;
+  for (const note of spec.notes || []) {
+    if (shownNotes.has(note)) continue;
+    shownNotes.add(note);
+    store.events.push({ type: "notice", data: { text: note } });
+  }
+}
+
+const app = {
+  store, api, send, setSetting, applyTheme, on,
+  adaptation: () => (store.settings.ui_adapt !== false ? planAdaptation(capabilities()) : { notes: [] }),
+  getSpec: () => spec,
+  async reloadSpec() { await loadSpec(); applyTheme(); rebuild(); },
+  previewLayout(layout) { currentLayout = normalizeLayout(layout); rebuild(); },
+  previewTheme(tokens) { for (const [token, value] of Object.entries(tokens)) document.documentElement.style.setProperty(token, value); },
+  endPreview() { currentLayout = spec.layout; applyTheme(); rebuild(); },
+  async setSafe(value) {
+    store.safe = !!value;
+    try { sessionStorage.setItem("jarvis-safe", value ? "1" : ""); } catch (e) { /* memory only */ }
+    await app.reloadSpec();
+    chrome.refresh();
+  },
+};
+
+on("ui.changed", () => { app.reloadSpec().catch((e) => console.error(e)); });
+let chrome = null;
+
 // ---------- start ----------
 async function start() {
-  const root = document.getElementById("app");
-  let info, spec;
+  let info;
+  try { store.safe = sessionStorage.getItem("jarvis-safe") === "1"; } catch (e) { /* no storage */ }
   try {
-    [info, spec] = await Promise.all([api("/api/info"), api("/api/spec")]);
+    info = await api("/api/info");
+    await loadSpec();
   } catch (error) {
     root.append(h("div", { class: "panel" }, h("div", { class: "panel-body" },
       "I could not load the screen (" + error.message + "). Close this window and start it again from Jarvis.")));
@@ -143,19 +211,14 @@ async function start() {
   }
   store.name = info.name;
   Object.assign(store.settings, info.settings);
-  store.settingsSchema = spec.settings_schema;
-  store.themes = spec.themes;
   document.title = info.name;
   applyTheme();
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
-
-  const rendered = renderLayout(root, spec.layout, ctx);
-  const relayout = () => applyProfile(rendered, spec.layout, window.innerWidth, store.settings.ui_mode);
-  relayout();
-  window.addEventListener("resize", relayout);
+  window.addEventListener("resize", () => { relayout(); applyTheme(); });
   on("settings.changed", (e) => { if (e.data.key === "ui_mode") relayout(); });
-  for (const note of spec.notes || []) emit("notice", { type: "notice", data: { text: note } });
-  window.__jarvis = { store, ctx };                           // for tests and the future console
+  rebuild();
+  chrome = createChrome(app);          // the Customise button, the Ctrl+K palette and the Customise window
+  window.__jarvis = { store, ctx, app };                      // for tests and the future console
   connect();
 }
 

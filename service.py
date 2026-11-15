@@ -20,6 +20,8 @@ import conversation_learning
 import records
 import session
 import settings
+import speech_text
+from ui_proposals import ProposalBox
 import startup_check
 from devices import execute
 from events import (
@@ -48,6 +50,8 @@ HELP_LINES = (
     "             forget conversation  |  conversation learning off",
     "Learning:    learn from youtube  |  learn from edge  |  forget youtube  |  forget edge",
     "Persona:     name: ...  |  tone: ...  |  voice: af_heart  |  speed: 1.1  |  speak slower",
+    "Speech:      pronounce: Parys = pah rayss  |  say: Parys  |  pronunciations  |  misheard: paris = Parys",
+    "             speak brief  |  speak in full  (now: {speech})",
     "Location:    location: Parys, South Africa",
     "Permissions: devices  |  permission: lounge tv = ask",
     "Voice:       voice on  |  voice off  |  quit",
@@ -73,6 +77,8 @@ class JarvisService:
         self.current_source = "text"
         # One request at a time, whichever client it comes from.
         self._lock = threading.Lock()
+        # Suggested changes to the screen (the Engineer will use this); nothing changes until approved.
+        self.ui_proposals = ProposalBox(self.bus)
         # Called after the voice or speed changed, so a client with a speaker can rebuild its voice.
         self.on_voice_changed = lambda: None
 
@@ -82,8 +88,8 @@ class JarvisService:
         return self.persona["name"]
 
     def help_lines(self) -> list:
-        agent = "on" if settings.get("agent") else "off"
-        return [line.format(agent=agent) if "{agent}" in line else line for line in HELP_LINES]
+        values = {"agent": "on" if settings.get("agent") else "off", "speech": settings.get("speech")}
+        return [line.format(**values) if "{" in line else line for line in HELP_LINES]
 
     def _log(self, question: str, route: str, answer: str) -> None:
         entry = {"time": datetime.now().isoformat(timespec="seconds"), "question": question,
@@ -94,8 +100,16 @@ class JarvisService:
         except OSError:
             pass
 
-    def _reply(self, text: str, kind: str, speak: bool = True) -> None:
-        self.bus.publish(COMMAND_REPLY, text=text, kind=kind, speak=speak)
+    def _spoken(self, text: str) -> str:
+        """What to say out loud for a written text (the written text itself is not changed)."""
+        try:
+            return speech_text.to_spoken(text, brief=settings.get("speech") == "brief")
+        except Exception:  # noqa: BLE001 - never let a speech problem stop an answer
+            return text
+
+    def _reply(self, text: str, kind: str, speak: bool = True, spoken: str = None) -> None:
+        self.bus.publish(COMMAND_REPLY, text=text, kind=kind, speak=speak,
+                         spoken=(spoken if spoken is not None else self._spoken(text)) if speak else "")
 
     def approve(self, action: str, device=None, question=None) -> bool:
         """Ask for approval through whichever client is attached. No client means no."""
@@ -134,6 +148,46 @@ class JarvisService:
         self._save_persona(self.persona)
         self.on_voice_changed()
         return f"Okay, speaking speed is now {value}."
+
+    def handle_speech_command(self, text: str):
+        lowered = text.lower().strip(" .!?")
+        match = re.match(r"^(?:pronounce|pronunciation)\s*:?\s*(.+?)\s*(?:=|\bas\b)\s*(.+)$", text.strip(), re.IGNORECASE)
+        if match:
+            written, spoken = match.group(1).strip(" \"'"), match.group(2).strip(" \"'")
+            if not written or not spoken:
+                return "Use: pronounce: Parys = pah rayss"
+            speech_text.add_word(written, spoken)
+            return f'Okay, I will say {written} like "{spoken}". Say "say: {written}" to hear it.'
+        if lowered in ("pronunciations", "how do you say things", "my pronunciations"):
+            return speech_text.describe() or "I have no special pronunciations."
+        match = re.match(r"^forget pronunciation\s*:?\s*(.+)$", text.strip(), re.IGNORECASE)
+        if match:
+            word = match.group(1).strip(" \"'")
+            if speech_text.remove_word(word):
+                return f"Okay, I will say {word} the normal way."
+            return f"You have no saved pronunciation for {word}."
+        match = re.match(r"^(?:misheard|mishear)\s*:?\s*(.+?)\s*=\s*(.+)$", text.strip(), re.IGNORECASE)
+        if match:
+            heard, meant = match.group(1).strip(" \"'"), match.group(2).strip(" \"'")
+            if not heard or not meant:
+                return "Use: misheard: paris = Parys"
+            speech_text.add_mishear(heard, meant)
+            return f'Okay, when I hear "{heard}" from the microphone I will write "{meant}".'
+        match = re.match(r"^forget misheard\s*:?\s*(.+)$", text.strip(), re.IGNORECASE)
+        if match:
+            word = match.group(1).strip(" \"'")
+            return f"Okay, I will leave {word} as I hear it." if speech_text.remove_mishear(word) else f"You have no correction for {word}."
+        match = re.match(r"^say\s*:\s*(.+)$", text.strip(), re.IGNORECASE | re.DOTALL)
+        if match:
+            said = speech_text.to_spoken(match.group(1).strip())
+            return (f'I say it like this: "{said}"', said)
+        if lowered in ("speak brief", "speak briefly", "brief answers", "speak in brief", "talk less"):
+            self.change_setting("speech", "brief")
+            return "Okay, I will say the short version and leave the rest on the screen."
+        if lowered in ("speak in full", "speak fully", "full answers", "talk more"):
+            self.change_setting("speech", "full")
+            return "Okay, I will read the whole answer."
+        return None
 
     def handle_persona_command(self, text: str):
         lowered = text.lower().strip(" .!?")
@@ -297,12 +351,15 @@ class JarvisService:
             self._reply(reply, "session", speak=not reply.startswith("Request "))
             return {"quit": False}
 
-        handlers = (self.handle_persona_command, self.handle_location_command, self.handle_interest_command,
+        handlers = (self.handle_speech_command, self.handle_persona_command, self.handle_location_command, self.handle_interest_command,
                     self.handle_permission_command, self.handle_memory_command, self.handle_agent_command)
         for handler in handlers:
             reply = handler(question)
             if reply is not None:
-                self._reply(reply, "settings")
+                spoken = None
+                if isinstance(reply, tuple):          # (what to show, what to say)
+                    reply, spoken = reply
+                self._reply(reply, "settings", spoken=spoken)
                 self._log(question, "settings", reply)
                 # Kept, but 'details' and 'mark' look at the last answer, not at settings.
                 records.save(records.new_record(question, "settings", reply, 0))
@@ -358,8 +415,8 @@ class JarvisService:
                                  ok=entry.get("ok"), result=entry.get("result"))
             if isinstance(entry, dict) and entry.get("kind") == "agent" and entry.get("fell_back_because"):
                 fell_back = True
-        self.bus.publish(ANSWER, text=result["answer"], route=result["route"], seconds=round(seconds, 2),
-                         request_id=record["id"], tools=tools, fell_back=fell_back)
+        self.bus.publish(ANSWER, text=result["answer"], spoken=self._spoken(result["answer"]), route=result["route"],
+                         seconds=round(seconds, 2), request_id=record["id"], tools=tools, fell_back=fell_back)
 
         pending = result.get("pending")
         if pending:
@@ -372,7 +429,7 @@ class JarvisService:
                 message = "Okay, cancelled."
                 self._log(f"declined: {pending['action']} {pending['device']}", "home", message)
             self.bus.publish(APPROVAL_RESOLVED, action=pending["action"], device=pending["device"],
-                             approved=approved, text=message)
+                             approved=approved, text=message, spoken=self._spoken(message))
 
         self.bus.publish(STATE, state="idle")
 

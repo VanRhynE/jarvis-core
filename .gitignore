@@ -29,3 +29,7 @@ models.json
 models.json.broken
 *.bak
 share*.txt
+ui_user/
+pronunciations.json
+modules_user/
+profile.json

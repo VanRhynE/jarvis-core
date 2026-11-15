@@ -1,0 +1,42 @@
+{
+ "v": 1,
+ "family": "music",
+ "title": "Music",
+ "tags": [
+  "music"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "api",
+    "hosts": [
+     "api.spotify.com"
+    ]
+   }
+  ],
+  "actions": []
+ },
+ "pipeline": [
+  {
+   "block": "limit",
+   "n": 6
+  }
+ ],
+ "view": {
+  "type": "player",
+  "hosts": [
+   "open.spotify.com"
+  ],
+  "size": "small"
+ },
+ "refresh": "1h",
+ "offline": "hide",
+ "fit": {
+  "interests": [
+   "music",
+   "spotify"
+  ],
+  "work": [],
+  "weight": 0.7
+ }
+}

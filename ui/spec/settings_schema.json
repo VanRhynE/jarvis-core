@@ -19,6 +19,24 @@
     "advanced": false
   },
   {
+    "key": "speech",
+    "type": "choice",
+    "label": "Spoken answers",
+    "options": [
+      "full",
+      "brief"
+    ],
+    "help": "Full reads the whole answer. Brief says the first sentences and leaves the rest on the screen.",
+    "advanced": false
+  },
+  {
+    "key": "ui_adapt",
+    "type": "toggle",
+    "label": "Adapt to this device",
+    "help": "Adjusts spacing for touch screens, text size for very large screens and motion for slow or low-memory computers. It never moves panels.",
+    "advanced": false
+  },
+  {
     "key": "ui_mode",
     "type": "choice",
     "label": "Detail level",
@@ -26,7 +44,7 @@
       "simple",
       "expert"
     ],
-    "help": "Expert adds the tool trace and raw evidence to 'How I answered'.",
+    "help": "Expert adds the tool trace and request details to \"How I answered\".",
     "advanced": false
   }
 ]

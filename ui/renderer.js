@@ -12,6 +12,16 @@ export function profileFor(layout, width) {
   return best || { name: "compact", min_width: 0, columns: "minmax(0, 1fr)" };
 }
 
+const SLOT_NAMES = ["top", "main", "side"];
+
+// For a layout that has not been through the server's checks yet (a preview while editing).
+export function normalizeLayout(layout) {
+  return {
+    ...layout,
+    panels: (layout.panels || []).map((p) => ({ ...p, slot: SLOT_NAMES.includes(p.slot) ? p.slot : "main", known: !!WIDGETS[p.type] })),
+  };
+}
+
 export function renderLayout(root, layout, ctx) {
   clear(root);
   const top = h("div", { class: "area-top" });
@@ -22,8 +32,9 @@ export function renderLayout(root, layout, ctx) {
   const areas = { top, main, side };
   const panels = [];
   for (const panel of layout.panels) {
+    if (panel.hidden) continue;
     const body = h("div", { class: "panel-body" });
-    const section = h("section", { class: `panel slot-${panel.slot}`, "aria-label": panel.title, dataset: { panel: panel.id } },
+    const section = h("section", { class: `panel slot-${panel.slot} type-${panel.type}`, "aria-label": panel.title, dataset: { panel: panel.id } },
       h("h2", {}, panel.title), body);
     const factory = panel.known && WIDGETS[panel.type] ? WIDGETS[panel.type] : placeholderWidget;
     try {

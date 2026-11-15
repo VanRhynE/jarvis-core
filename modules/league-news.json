@@ -1,0 +1,48 @@
+{
+ "v": 1,
+ "family": "league-news",
+ "title": "League news",
+ "tags": [
+  "gaming",
+  "league of legends"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "rss",
+    "hosts": [
+     "leagueoflegends.com"
+    ]
+   }
+  ],
+  "actions": []
+ },
+ "pipeline": [
+  {
+   "block": "limit",
+   "n": 8
+  },
+  {
+   "block": "rank",
+   "by": "recency"
+  }
+ ],
+ "view": {
+  "type": "feed",
+  "density": "normal",
+  "show": [
+   "title",
+   "date"
+  ]
+ },
+ "refresh": "30m",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "league of legends",
+   "gaming"
+  ],
+  "work": [],
+  "weight": 0.9
+ }
+}

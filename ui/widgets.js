@@ -9,21 +9,42 @@ function clip(text, limit) {
   return text.length > limit ? text.slice(0, limit) + " ..." : text;
 }
 
+// ---------- small helpers for wording ----------
+const ROUTE_NAMES = {
+  chat: "Chat", agent: "Agent", home: "Home", weather: "Weather", news: "News", search: "Web search",
+  math: "Calculator", briefing: "Briefing",
+};
+export const routeName = (route) => ROUTE_NAMES[route] || (route ? route[0].toUpperCase() + route.slice(1) : "Jarvis");
+
+export function formatDuration(seconds) {
+  const s = Number(seconds) || 0;
+  if (s < 1) return "under a second";
+  if (s < 10) return s.toFixed(1) + " s";
+  if (s < 60) return Math.round(s) + " s";
+  return Math.floor(s / 60) + " min " + Math.round(s % 60) + " s";
+}
+
+export function clockTime(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 // ---------- status ----------
 export function statusWidget(body, panel, ctx) {
-  const wrap = h("div", { class: "chips" });
+  const wrap = h("div", { class: "header" });
   body.append(wrap);
   const draw = () => {
     const s = ctx.store;
+    const up = s.connection === "connected";
     clear(wrap);
-    wrap.append(
+    wrap.append(...[
       h("span", { class: "name" }, s.name),
-      h("span", { class: "chip " + (s.connection === "connected" ? "good" : "warn") },
-        s.connection === "connected" ? "connected" : s.connection === "connecting" ? "connecting" : "reconnecting"),
-      h("span", { class: "chip " + (s.state === "thinking" ? "on" : "") }, s.state === "thinking" ? "thinking" : "idle"),
-      h("span", { class: "chip " + (s.settings.agent ? "on" : "") }, "agent " + (s.settings.agent ? "on" : "off")),
-      s.settings.ui_mode === "expert" ? h("span", { class: "chip on" }, "expert") : null,
-    );
+      h("span", { class: "status " + (up ? "good" : "warn") }, h("i", { class: "dot" }),
+        up ? "Connected" : s.connection === "connecting" ? "Connecting" : "Reconnecting"),
+      s.state === "thinking" ? h("span", { class: "status on busy" }, h("i", { class: "dot" }), "Thinking") : null,
+      h("span", { class: "status " + (s.settings.agent ? "on" : "") }, h("i", { class: "dot" }), s.settings.agent ? "Agent on" : "Agent off"),
+      s.settings.ui_mode === "expert" ? h("span", { class: "status on" }, h("i", { class: "dot" }), "Expert view") : null,
+    ].filter(Boolean));
   };
   draw();
   for (const type of ["state", "settings.changed", "session.started", "connection"]) ctx.on(type, draw);
@@ -33,23 +54,51 @@ export function statusWidget(body, panel, ctx) {
 export function chatWidget(body, panel, ctx) {
   const log = h("div", { class: "log", role: "log", "aria-live": "polite", "aria-label": "Conversation" });
   const typing = h("div", { class: "typing", "aria-live": "polite" });
-  const input = h("textarea", { rows: "1", placeholder: "Type a request", "aria-label": "Your message" });
+  const input = h("textarea", { rows: "1", placeholder: "Ask Jarvis anything", "aria-label": "Your message" });
   const send = h("button", { class: "btn primary", type: "submit" }, "Send");
   const form = h("form", { class: "composer" }, input, send);
+  const empty = h("div", { class: "empty" },
+    h("strong", {}, "What can I do for you?"),
+    "Ask a question, or try \u201cwhat\u2019s the weather\u201d, \u201cany news today\u201d or \u201cturn on the TV\u201d.");
+  log.append(empty);
   body.append(log, typing, form);
 
   const add = (cls, ...content) => {
+    if (empty.isConnected) empty.remove();
     const el = h("div", { class: "msg " + cls }, ...content);
     log.append(el);
     log.scrollTop = log.scrollHeight;
     return el;
   };
 
+  // Feedback buttons sit under the newest answer only: "mark good" always refers to the latest request.
+  let rated = null;                 // the footer that currently offers the buttons
+  const quietEchoes = new Set();    // our own "mark ..." messages are not shown as chat
+  let swallowReply = false;
+  const rate = (text) => { quietEchoes.add(text); ctx.send(text); };
+
+  const ratingButtons = (foot) => {
+    const box = h("span", { class: "rate" });
+    const thanks = (word) => { box.remove(); foot.append(h("span", { class: "thanks" }, word)); };
+    const good = h("button", { type: "button", title: "Tell Jarvis this answer was right", onclick: () => { rate("mark good"); thanks("Marked as helpful"); } }, "Helpful");
+    const wrong = h("button", { type: "button", title: "Tell Jarvis this answer was wrong", onclick: () => {
+      const note = h("input", { type: "text", placeholder: "What should have happened? (optional)", "aria-label": "What should have happened" });
+      const go = () => { rate(note.value.trim() ? "mark wrong: " + note.value.trim() : "mark wrong"); why.remove(); thanks("Marked, thanks"); };
+      const why = h("span", { class: "why" }, note,
+        h("button", { type: "button", class: "go", onclick: go }, "Send"),
+        h("button", { type: "button", onclick: () => { why.remove(); foot.append(box); } }, "Cancel"));
+      note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } if (e.key === "Escape") { why.remove(); foot.append(box); } });
+      box.remove(); foot.append(why); note.focus();
+    } }, "Not right");
+    box.append(good, wrong);
+    return box;
+  };
+
   const submit = () => {
     const text = input.value.trim();
     if (!text) return;
     if (!ctx.connected()) {
-      add("note", "I'm not connected right now. Trying again; your message was not sent.");
+      add("note", "I'm not connected right now, so that message was not sent. I'll keep trying to reconnect.");
       return;
     }
     ctx.send(text);
@@ -68,14 +117,26 @@ export function chatWidget(body, panel, ctx) {
   ctx.on("session.started", (e) => {
     for (const note of e.data.notes || []) add("note", note);
   });
-  ctx.on("user.message", (e) => add("user", e.data.text));
-  ctx.on("command.reply", (e) => add("", e.data.text));
+  ctx.on("user.message", (e) => {
+    if (quietEchoes.delete(e.data.text)) { swallowReply = true; return; }
+    add("user", e.data.text);
+  });
+  ctx.on("command.reply", (e) => {
+    if (swallowReply) { swallowReply = false; return; }
+    add("plain", e.data.text);
+  });
   ctx.on("answer", (e) => {
     const d = e.data;
-    const bits = [d.route, d.seconds + " s"];
-    if (d.tools && d.tools.length) bits.push("tools: " + d.tools.join(", "));
-    if (d.fell_back) bits.push("fell back to the standard workers");
-    add("", d.text, h("span", { class: "meta" }, bits.join(" · ")));
+    if (rated) { const old = rated.querySelector(".rate"); if (old) old.remove(); }
+    const foot = h("div", { class: "foot" },
+      h("span", { class: "via" }, h("i", { class: "dot" }), routeName(d.route)),
+      h("span", {}, "Answered in " + formatDuration(d.seconds)),
+      d.tools && d.tools.length ? h("span", {}, "Used " + d.tools.join(", ")) : null,
+      d.fell_back ? h("span", {}, "The standard worker took over") : null,
+      clockTime(e.time) ? h("span", {}, clockTime(e.time)) : null);
+    foot.append(ratingButtons(foot));
+    rated = foot;
+    add("", h("div", { class: "text" }, d.text), foot);
   });
   ctx.on("failure", (e) => {
     const d = e.data;
@@ -84,10 +145,13 @@ export function chatWidget(body, panel, ctx) {
       h("div", {}, d.what),
       h("ol", {}, (d.steps || []).map((s) => h("li", {}, s))));
   });
-  ctx.on("approval.resolved", (e) => add("", e.data.text));
+  ctx.on("approval.resolved", (e) => add("plain", e.data.text));
   ctx.on("learning", (e) => add("note", e.data.text));
   ctx.on("notice", (e) => add("note", e.data.text));
-  ctx.on("state", (e) => { typing.textContent = e.data.state === "thinking" ? "Thinking…" : ""; });
+  ctx.on("state", (e) => {
+    clear(typing);
+    if (e.data.state === "thinking") typing.append(h("i", { class: "dot" }), "Thinking");
+  });
   ctx.on("connection", () => { send.disabled = !ctx.connected(); });
   send.disabled = !ctx.connected();
 }
@@ -98,48 +162,40 @@ export function evidenceWidget(body, panel, ctx) {
   body.append(holder);
   let current = null;   // the request being drawn: {question, tools: [], answer}
 
-  const mark = (text) => ctx.send(text);
-
   const draw = () => {
     clear(holder);
     if (!current || !current.answer) {
-      holder.append(h("div", { class: "placeholder" }, "Ask something and I will show how I answered it."));
+      holder.append(h("div", { class: "placeholder" }, "After each answer, this shows who handled it, how long it took and what it used."));
       return;
     }
     const a = current.answer;
     const expert = ctx.store.settings.ui_mode === "expert";
     const sources = (a.text.match(/Sources?: (.+?)\.?$/m) || [])[1];
     const rows = [
-      ["Handled by", a.route + (a.fell_back ? " (the agent failed, so the standard worker answered)" : "")],
-      ["Time", a.seconds + " seconds"],
-      ["Tools", a.tools && a.tools.length ? a.tools.join(", ") : "none"],
+      ["Handled by", routeName(a.route) + (a.fell_back ? " (the agent could not finish, so the standard worker answered)" : "")],
+      ["Took", formatDuration(a.seconds)],
+      ["Used", a.tools && a.tools.length ? a.tools.join(", ") : "nothing outside my own knowledge"],
       ["Sources", sources || "none named"],
-      ["Request", a.request_id],
     ];
+    if (expert) rows.push(["Request", a.request_id]);
     holder.append(h("dl", { class: "kv" }, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
-    const note = h("input", { type: "text", placeholder: "What should have happened? (optional)", "aria-label": "What should have happened", class: "btn", style: false });
-    holder.append(
-      h("div", { class: "marks" },
-        h("button", { class: "btn", type: "button", onclick: () => mark("mark good") }, "Good answer"),
-        h("button", { class: "btn", type: "button", onclick: () => mark(note.value.trim() ? "mark wrong: " + note.value.trim() : "mark wrong") }, "Wrong answer"),
-      ),
-      h("div", { class: "marks" }, note),
-    );
     if (expert) {
-      holder.append(h("h3", { class: "quiet" }, "Tool calls"));
+      holder.append(h("h3", { class: "subhead" }, "Tool calls"));
       if (!current.tools.length) holder.append(h("div", { class: "quiet" }, "No tools were called."));
       for (const t of current.tools) {
         holder.append(h("div", { class: "tool" },
-          h("strong", {}, t.name), " ", h("span", { class: "quiet" }, t.ok ? "ok" : "problem"),
+          h("strong", {}, t.name), " ", h("span", { class: "quiet" }, t.ok ? "worked" : "had a problem"),
           h("pre", {}, clip(JSON.stringify(t.args), 300)),
           h("pre", {}, clip(t.result, 1200))));
       }
     }
   };
 
-  ctx.on("user.message", (e) => { current = { question: e.data.text, tools: [], answer: null }; });
-  ctx.on("tool.call", (e) => { if (current) current.tools.push(e.data); });
-  ctx.on("answer", (e) => { if (!current) current = { tools: [] }; current.answer = e.data; draw(); });
+  // A request only replaces what is shown once it is answered, so commands like "mark good" leave it alone.
+  let asking = { tools: [] };
+  ctx.on("user.message", () => { asking = { tools: [] }; });
+  ctx.on("tool.call", (e) => { asking.tools.push(e.data); });
+  ctx.on("answer", (e) => { current = { ...asking, answer: e.data }; asking = { tools: [] }; draw(); });
   ctx.on("settings.changed", draw);
   draw();
 }
@@ -182,8 +238,9 @@ export function faceWidget(body, panel, ctx) {
     draw();
   };
   ctx.on("state", (e) => set(e.data.state === "thinking" ? "thinking" : "idle"));
-  ctx.on("answer", () => set("happy", 2.5));
-  ctx.on("failure", () => set("concerned", 4));
+  const fresh = (e) => !e.time || Date.now() - Date.parse(e.time) < 4000;   // a replayed old event is not a feeling
+  ctx.on("answer", (e) => { if (fresh(e)) set("happy", 2.5); });
+  ctx.on("failure", (e) => { if (fresh(e)) set("concerned", 4); });
   ctx.on("theme", draw);
   draw();
 }

@@ -3,6 +3,8 @@
     agent     False = the standard workers (default), True = Jarvis chooses its own tools
     ui_theme  "auto" (follow the system), "dark" or "light"
     ui_mode   "simple" (default) or "expert" (shows the tool trace and raw evidence)
+    speech    "full" (default: the whole answer is spoken) or "brief" (the first sentences; the rest stays on screen)
+    ui_adapt  True (default): the screen adapts spacing, text size and motion to the device it is on
 
 A missing or damaged file means the defaults. A damaged file is kept as settings.json.broken.
 """
@@ -12,7 +14,7 @@ import os
 from pathlib import Path
 
 SETTINGS_FILE = Path(__file__).resolve().parent / "settings.json"
-DEFAULTS = {"agent": False, "ui_theme": "auto", "ui_mode": "simple"}
+DEFAULTS = {"agent": False, "ui_theme": "auto", "ui_mode": "simple", "ui_adapt": True, "speech": "full"}
 
 
 def load_settings() -> dict:

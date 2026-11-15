@@ -19,6 +19,7 @@ import model_config  # noqa: E402
 import records  # noqa: E402
 import service as service_module  # noqa: E402
 import settings  # noqa: E402
+import speech_text  # noqa: E402
 import startup_check  # noqa: E402
 from events import EventBus  # noqa: E402
 from service import JarvisService  # noqa: E402
@@ -30,8 +31,10 @@ memory.MEMORY_FILE = str(work / "memory.json")
 records.RECORDS_FILE = work / "records.jsonl"
 model_config.MODELS_FILE = work / "models.json"
 settings.SETTINGS_FILE = work / "settings.json"
+speech_text.PRONUNCIATIONS_FILE = work / "pronunciations.json"
 
 passed = failed = 0
+_real_to_spoken = speech_text.to_spoken
 
 
 def check(label, condition):
@@ -321,6 +324,42 @@ _time.sleep(0.05)
 check("terminal: speech happens afterwards, in order", slow_spoken == [] or slow_spoken[0] == "one")
 _time.sleep(0.8)
 check("terminal: everything queued does get spoken, in order", slow_spoken == ["one", "two"])
+
+# ---------- how things are said ----------
+settings.set_value("speech", "full")
+svc, bus, seen = make()
+spoken_lines = []
+TerminalView(bus, spoken_lines.append, lambda: svc.name, out=lambda t: None)
+NEXT_RESULT["value"] = {"answer": "Sunny in Parys at 21°C. Sources: BBC, News24.", "route": "chat", "pending": {}, "evidence": [{"kind": "chat"}]}
+svc.handle("what is the weather in parys")
+answer = [e for e in seen if e["type"] == "answer"][-1]["data"]
+check("speech: the written answer is untouched", answer["text"] == "Sunny in Parys at 21°C. Sources: BBC, News24.")
+check("speech: the spoken version is separate and respelled", answer["spoken"] == "Sunny in pah rayss at twenty one degrees. I got that from BBC and News24.")
+check("speech: the terminal says the spoken version", spoken_lines[-1] == answer["spoken"])
+NEXT_RESULT["value"] = PLAIN
+reply = svc.handle("pronounce: Parys = pah rice")
+check("speech: 'pronounce:' saves a pronunciation", "pah rice" in [e for e in seen if e["type"] == "command.reply"][-1]["data"]["text"] and speech_text.load()["words"]["Parys"] == "pah rice")
+svc.handle("say: Parys")
+said = [e for e in seen if e["type"] == "command.reply"][-1]["data"]
+check("speech: 'say:' shows the respelling and says the word", said["spoken"] == "pah rice" and "pah rice" in said["text"] and spoken_lines[-1] == "pah rice")
+svc.handle("pronunciations")
+check("speech: 'pronunciations' lists them", "Parys" in [e for e in seen if e["type"] == "command.reply"][-1]["data"]["text"])
+svc.handle("forget pronunciation Parys")
+check("speech: 'forget pronunciation' removes it", "Parys" not in speech_text.load()["words"])
+svc.handle("misheard: paris = Parys")
+check("speech: 'misheard:' saves a correction", speech_text.load()["mishear"] == {"paris": "Parys"})
+svc.handle("forget misheard paris")
+check("speech: 'forget misheard' removes it", speech_text.load()["mishear"] == {})
+svc.handle("speak brief")
+check("speech: 'speak brief' is saved and announced", settings.get("speech") == "brief" and any(e["type"] == "settings.changed" and e["data"]["key"] == "speech" for e in seen))
+NEXT_RESULT["value"] = {"answer": "One. Two. Three. Four is quite a bit longer than the others and keeps going for a while. Five.", "route": "chat", "pending": {}, "evidence": [{"kind": "chat"}]}
+svc.handle("tell me a long thing")
+check("speech: brief mode shortens only what is spoken", [e for e in seen if e["type"] == "answer"][-1]["data"]["spoken"].endswith("The rest is on the screen.") and "Five." in [e for e in seen if e["type"] == "answer"][-1]["data"]["text"])
+svc.handle("speak in full")
+check("speech: 'speak in full' goes back", settings.get("speech") == "full")
+NEXT_RESULT["value"] = PLAIN
+check("speech: the help mentions the new commands", any("pronounce:" in line for line in svc.help_lines()) and any("now: full" in line for line in svc.help_lines()))
+check("speech: a speech problem never stops an answer", (lambda: (setattr(speech_text, "to_spoken", lambda *a, **k: 1 / 0), svc.handle("hello there"), setattr(speech_text, "to_spoken", _real_to_spoken))[1])() is not None and [e for e in seen if e["type"] == "answer"][-1]["data"]["spoken"] == "Here is a joke.")
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

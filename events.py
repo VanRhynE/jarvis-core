@@ -39,11 +39,14 @@ FAILURE = "failure"                    # kind, what, steps[], text
 LEARNING = "learning"                  # topic, weight, text
 SETTINGS_CHANGED = "settings.changed"  # key, value
 ALERT = "alert"                        # level (info | warning | critical), title, text
+UI_CHANGED = "ui.changed"              # what (layout | theme | restore | reset): reload the spec
+UI_PROPOSAL = "ui.proposal"            # id, title, why, layout?, theme?: a suggested change waiting for a yes or no
+UI_PROPOSAL_RESOLVED = "ui.proposal.resolved"  # id, approved
 
 ALL_TYPES = (
     SESSION_STARTED, SESSION_ENDED, NOTICE, USER_MESSAGE, STATE, COMMAND_REPLY,
     TOOL_CALL, ANSWER, APPROVAL_REQUESTED, APPROVAL_RESOLVED, FAILURE, LEARNING,
-    SETTINGS_CHANGED, ALERT,
+    SETTINGS_CHANGED, ALERT, UI_CHANGED, UI_PROPOSAL, UI_PROPOSAL_RESOLVED,
 )
 
 

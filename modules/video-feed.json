@@ -1,0 +1,51 @@
+{
+ "v": 1,
+ "family": "video-feed",
+ "title": "Videos for you",
+ "tags": [
+  "video",
+  "youtube"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "rss",
+    "hosts": [
+     "youtube.com"
+    ]
+   }
+  ],
+  "actions": []
+ },
+ "pipeline": [
+  {
+   "block": "dedupe",
+   "by": "title"
+  },
+  {
+   "block": "rank",
+   "by": "interests"
+  },
+  {
+   "block": "limit",
+   "n": 9
+  }
+ ],
+ "view": {
+  "type": "cards",
+  "columns": 3,
+  "density": "normal"
+ },
+ "refresh": "1h",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "youtube",
+   "video",
+   "comedy",
+   "music videos"
+  ],
+  "work": [],
+  "weight": 0.8
+ }
+}

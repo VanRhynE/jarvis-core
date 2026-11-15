@@ -1,0 +1,35 @@
+{
+ "v": 1,
+ "family": "launcher",
+ "title": "Quick launch",
+ "tags": [
+  "apps"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "static"
+   }
+  ],
+  "actions": [
+   "launch_app"
+  ]
+ },
+ "pipeline": [],
+ "view": {
+  "type": "launcher",
+  "columns": 4,
+  "size": "small"
+ },
+ "refresh": "60m",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "gaming",
+   "league of legends",
+   "steam"
+  ],
+  "work": [],
+  "weight": 0.6
+ }
+}

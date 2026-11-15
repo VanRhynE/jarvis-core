@@ -1,0 +1,48 @@
+{
+ "v": 1,
+ "family": "notes",
+ "title": "Notes",
+ "tags": [
+  "notes"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "folder_list",
+    "paths": [
+     "documents"
+    ]
+   }
+  ],
+  "actions": []
+ },
+ "pipeline": [
+  {
+   "block": "sort",
+   "by": "modified",
+   "order": "desc"
+  },
+  {
+   "block": "limit",
+   "n": 10
+  }
+ ],
+ "view": {
+  "type": "note",
+  "density": "compact"
+ },
+ "refresh": "15m",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "notes",
+   "studying",
+   "writing"
+  ],
+  "work": [
+   "student",
+   "writer"
+  ],
+  "weight": 0.6
+ }
+}

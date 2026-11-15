@@ -1,0 +1,47 @@
+{
+ "v": 1,
+ "family": "mail-digest",
+ "title": "Mail summary",
+ "tags": [
+  "email"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "mail"
+   }
+  ],
+  "actions": []
+ },
+ "pipeline": [
+  {
+   "block": "sort",
+   "by": "received",
+   "order": "desc"
+  },
+  {
+   "block": "limit",
+   "n": 8
+  },
+  {
+   "block": "summarise",
+   "max_words": 30
+  }
+ ],
+ "view": {
+  "type": "feed",
+  "density": "compact"
+ },
+ "refresh": "15m",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "email"
+  ],
+  "work": [
+   "business owner",
+   "manager"
+  ],
+  "weight": 0.7
+ }
+}

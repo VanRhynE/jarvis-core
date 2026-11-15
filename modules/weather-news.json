@@ -1,0 +1,41 @@
+{
+ "v": 1,
+ "family": "weather-news",
+ "title": "Weather",
+ "tags": [
+  "weather"
+ ],
+ "needs": {
+  "sources": [
+   {
+    "block": "api",
+    "hosts": [
+     "api.open-meteo.com"
+    ]
+   }
+  ],
+  "actions": []
+ },
+ "pipeline": [
+  {
+   "block": "limit",
+   "n": 5
+  }
+ ],
+ "view": {
+  "type": "stats",
+  "density": "compact"
+ },
+ "refresh": "30m",
+ "offline": "show-last",
+ "fit": {
+  "interests": [
+   "weather",
+   "news"
+  ],
+  "work": [
+   "farmer"
+  ],
+  "weight": 0.4
+ }
+}

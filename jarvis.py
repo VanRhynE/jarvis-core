@@ -13,6 +13,7 @@ import sounddevice as sd
 import conversation_learning
 import records
 import session
+import settings
 import startup_check
 from devices import execute
 from edge_import import learn_from_edge
@@ -472,6 +473,22 @@ def handle_memory_command(text: str):
     return handle_memory_text(text)
 
 
+def handle_agent_command(text: str):
+    lowered = text.lower().strip(" .!?")
+    if lowered in ("agent on", "agent mode on", "turn agent on"):
+        settings.set_value("agent", True)
+        return (
+            "Agent mode is on. I will choose my own tools, and I can chain them in one answer. "
+            "If anything goes wrong I fall back to the standard workers. Say 'agent off' to go back."
+        )
+    if lowered in ("agent off", "agent mode off", "turn agent off"):
+        settings.set_value("agent", False)
+        return "Agent mode is off. I am using the standard workers."
+    if lowered in ("agent", "agent status", "agent mode"):
+        return "Agent mode is " + ("on" if settings.get("agent") else "off") + ". Say 'agent on' or 'agent off' to change it."
+    return None
+
+
 def handle_session_command(text: str):
     return session.handle_command(text, CONVERSATION)
 
@@ -509,6 +526,7 @@ def process_request(question: str) -> bool:
         handle_interest_command,
         handle_permission_command,
         handle_memory_command,
+        handle_agent_command,
     )
     for handler in handlers:
         reply = handler(question)
@@ -602,6 +620,7 @@ def main() -> None:
     print("Type a request | Enter on an empty line = talk once | hands-free = always listening")
     print("Memory:      remember: ...  |  remember that ...  |  memories  |  forget N")
     print("Review:      details  |  mark good  |  mark wrong: what should have happened  |  new conversation")
+    print(f"Agent:       agent on  |  agent off  (now: {'on' if settings.get('agent') else 'off'})")
     print("Interests:   interests  |  interest: security news  |  interest: remove comedy")
     print("             forget conversation  |  conversation learning off")
     print("Learning:    learn from youtube  |  learn from edge  |  forget youtube  |  forget edge")

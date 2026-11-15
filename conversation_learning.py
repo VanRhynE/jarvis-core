@@ -34,7 +34,7 @@ DEFAULT_NEVER_LEARN = [
     "drug", "addict", "arrest", "police", "lawyer", "immigration",
 ]
 
-LEARN_ROUTES = {"chat", "search", "news"}
+LEARN_ROUTES = {"chat", "search", "news", "agent"}
 MIN_WORDS = 4  # shorter messages are usually follow-ups like "tell me another"
 MAX_TOPICS = 2
 

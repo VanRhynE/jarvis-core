@@ -1,15 +1,17 @@
-import ast
 import json
-import operator
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from difflib import get_close_matches
 from typing import TypedDict
 
 from langchain_ollama import ChatOllama
 from langgraph.graph import StateGraph, START, END
 
+import settings
+import weather_tools
+from agent import run_agent
+from calc import calculate, expression_in_words, number_in_words, safe_eval  # noqa: F401
 from devices import ACTIONS, device_names, execute, valid_action
 from memory import load_facts
 from model_config import chat_max_tokens, thinking_kwargs
@@ -17,7 +19,8 @@ from news_worker import news_worker
 from permissions import check
 from persona import load_persona, persona_prompt
 from search_worker import search_worker
-from web_tools import get_weather_report
+from textutil import trim_to_sentence
+from tools import ACTION_PHRASES
 
 # The model name and its settings come from models.json (see model_config.py),
 # not from this file. Change them with hardware_profile.py or by editing that file.
@@ -26,17 +29,6 @@ llm_json = ChatOllama(**thinking_kwargs(), format="json")
 
 CHAT_MAX_TOKENS = chat_max_tokens()  # about 200 words: enough to talk, short enough to say aloud
 llm_chat = ChatOllama(**thinking_kwargs(), num_predict=CHAT_MAX_TOKENS)
-
-ACTION_PHRASES = {
-    "on": "turn on",
-    "off": "turn off",
-    "lock": "lock",
-    "unlock": "unlock",
-    "status": "check",
-}
-
-WEATHER_CACHE = "weather_cache.json"
-WEATHER_CACHE_HOURS = 12
 
 BRIEFING_PATTERN = re.compile(
     r"^\s*(good\s+(morning|afternoon|evening)\b"
@@ -65,96 +57,6 @@ class State(TypedDict):
     evidence: list  # what the worker used, for the request record (see records.py)
 
 
-# ---------- safe calculator tool ----------
-OPS = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
-    ast.USub: operator.neg,
-    ast.UAdd: operator.pos,
-}
-
-
-def safe_eval(node):
-    if isinstance(node, ast.Expression):
-        return safe_eval(node.body)
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-        return node.value
-    if isinstance(node, ast.BinOp) and type(node.op) in OPS:
-        left, right = safe_eval(node.left), safe_eval(node.right)
-        if isinstance(node.op, ast.Pow) and abs(right) > 100:
-            raise ValueError("exponent too large")
-        return OPS[type(node.op)](left, right)
-    if isinstance(node, ast.UnaryOp) and type(node.op) in OPS:
-        return OPS[type(node.op)](safe_eval(node.operand))
-    raise ValueError("unsupported expression")
-
-
-def calculate(expression: str):
-    return safe_eval(ast.parse(expression.strip(), mode="eval"))
-
-
-def expression_in_words(expression: str) -> str:
-    text = expression.replace("**", " to the power of ")
-    text = text.replace("*", " times ")
-    text = text.replace("/", " divided by ")
-    text = text.replace("+", " plus ")
-    text = text.replace("-", " minus ")
-    text = text.replace("%", " modulo ")
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def number_in_words(value) -> str:
-    if isinstance(value, float):
-        value = round(value, 4)
-        if value == int(value):
-            value = int(value)
-    return f"{value:,}"
-
-
-# ---------- weather memory, so an offline forecast still works ----------
-def _place_key(place) -> str:
-    return json.dumps(place, sort_keys=True, ensure_ascii=False)
-
-
-def _save_weather(place, report) -> None:
-    entry = {
-        "place": _place_key(place),
-        "time": datetime.now().isoformat(timespec="seconds"),
-        "report": report,
-    }
-    try:
-        with open(WEATHER_CACHE, "w", encoding="utf-8") as f:
-            json.dump(entry, f, ensure_ascii=False)
-    except OSError:
-        pass
-
-
-def _load_cached_weather(place):
-    try:
-        with open(WEATHER_CACHE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if data.get("place") != _place_key(place):
-            return None
-        age = datetime.now() - datetime.fromisoformat(data["time"])
-        report = data["report"]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
-    if age > timedelta(hours=WEATHER_CACHE_HOURS):
-        return None
-    return report, age
-
-
-def _age_text(age: timedelta) -> str:
-    hours = int(age.total_seconds() // 3600)
-    if hours < 1:
-        return "less than an hour"
-    return "1 hour" if hours == 1 else f"{hours} hours"
-
-
 # ---------- conversation helpers ----------
 FOLLOW_UP_MAX_WORDS = 6  # a short request after another one is probably a follow-up
 
@@ -181,17 +83,8 @@ def previous_request(history):
 
 
 # ---------- supervisor ----------
-def supervisor(state: State) -> dict:
-    if BRIEFING_PATTERN.match(state["question"]):
-        print("[supervisor] routed to: briefing")
-        return {"route": "briefing"}
-    if SEARCH_PATTERN.match(state["question"]):
-        print("[supervisor] routed to: search")
-        return {"route": "search"}
-    if CHANNEL_CHECK_PATTERN.match(state["question"]):
-        print("[supervisor] routed to: news")
-        return {"route": "news"}
-
+def classify(state: State) -> str:
+    """The standard router: one short model call that picks a worker."""
     prompt = (
         "Decide which worker should handle the request.\n"
         "Reply with exactly one word:\n"
@@ -208,7 +101,7 @@ def supervisor(state: State) -> dict:
         "- chat: anything else\n\n"
     )
     previous = previous_request(state.get("history"))
-    if previous and previous[1] and len(state["question"].split()) <= FOLLOW_UP_MAX_WORDS:
+    if previous and previous[1] not in ("", "agent") and len(state["question"].split()) <= FOLLOW_UP_MAX_WORDS:
         prompt += (
             f"The user's previous request was: \"{previous[0][:200]}\" "
             f"(handled by the {previous[1]} worker). If the new request is a short "
@@ -230,20 +123,28 @@ def supervisor(state: State) -> dict:
         route = "news"
     else:
         route = "chat"
+    return route
+
+
+def supervisor(state: State) -> dict:
+    if BRIEFING_PATTERN.match(state["question"]):
+        print("[supervisor] routed to: briefing")
+        return {"route": "briefing"}
+    if SEARCH_PATTERN.match(state["question"]):
+        print("[supervisor] routed to: search")
+        return {"route": "search"}
+    if CHANNEL_CHECK_PATTERN.match(state["question"]):
+        print("[supervisor] routed to: news")
+        return {"route": "news"}
+    if settings.get("agent"):
+        print("[supervisor] routed to: agent")
+        return {"route": "agent"}
+    route = classify(state)
     print(f"[supervisor] routed to: {route}")
     return {"route": route}
 
 
 # ---------- workers ----------
-def trim_to_sentence(text: str) -> str:
-    """If an answer was cut off at the length limit, end it at the last full sentence."""
-    text = text.strip()
-    cut = max(text.rfind("."), text.rfind("!"), text.rfind("?"))
-    if cut >= len(text) * 0.4:
-        return text[: cut + 1]
-    return text
-
-
 def chat_worker(state: State) -> dict:
     parts = [persona_prompt(load_persona())]
     parts.append(
@@ -363,27 +264,21 @@ def weather_worker(state: State) -> dict:
             "evidence": [{"kind": "weather", "problem": "no location set"}],
         }
 
+    outcome = weather_tools.weather_for(place)
+    if not outcome["ok"]:
+        return {
+            "answer": "I couldn't reach the weather service, and I have no recent forecast saved. I may be offline.",
+            "pending": {},
+            "evidence": [{"kind": "weather", "problem": "service unreachable, nothing saved"}],
+        }
+    report = outcome["report"]
+    from_cache = outcome["from_saved_copy"]
     note = ""
-    from_cache = False
-    try:
-        report = get_weather_report(place)
-        _save_weather(place, report)
-    except Exception as error:
-        print(f"[weather worker] failed: {error}")
-        cached = _load_cached_weather(place)
-        if cached is None:
-            return {
-                "answer": "I couldn't reach the weather service, and I have no recent forecast saved. I may be offline.",
-                "pending": {},
-                "evidence": [{"kind": "weather", "problem": "service unreachable, nothing saved"}],
-            }
-        report, age = cached
-        from_cache = True
+    if from_cache:
         note = (
-            f"\n\nThis forecast was saved {_age_text(age)} ago because the weather "
+            f"\n\nThis forecast was saved {outcome['age']} ago because the weather "
             "service could not be reached. Say so briefly, and say that it may be out of date."
         )
-        print(f"[weather worker] using saved forecast from {_age_text(age)} ago")
 
     prompt = (
         persona_prompt(persona)
@@ -421,6 +316,32 @@ def briefing_worker(state: State) -> dict:
     return {"answer": "\n\n".join(parts), "pending": {}, "evidence": evidence}
 
 
+WORKERS = {
+    "chat": chat_worker,
+    "math": math_worker,
+    "home": home_worker,
+    "weather": weather_worker,
+    "news": news_worker,
+    "briefing": briefing_worker,
+    "search": search_worker,
+}
+
+
+def agent_worker(state: State) -> dict:
+    """Jarvis chooses its own tools. If that fails for any reason, the standard workers answer."""
+    try:
+        return run_agent(state["question"], state.get("history"))
+    except Exception as error:  # noqa: BLE001
+        reason = f"{type(error).__name__}: {error}"[:300]
+        print(f"[agent] failed ({reason}); using the standard workers instead")
+        route = classify(state)
+        print(f"[supervisor] fell back to: {route}")
+        result = dict(WORKERS[route](state))
+        result["route"] = route
+        result["evidence"] = [{"kind": "agent", "fell_back_because": reason}] + list(result.get("evidence", []))
+        return result
+
+
 # ---------- graph ----------
 graph = StateGraph(State)
 graph.add_node("supervisor", supervisor)
@@ -431,6 +352,7 @@ graph.add_node("weather", weather_worker)
 graph.add_node("news", news_worker)
 graph.add_node("briefing", briefing_worker)
 graph.add_node("search", search_worker)
+graph.add_node("agent", agent_worker)
 
 graph.add_edge(START, "supervisor")
 graph.add_conditional_edges(
@@ -444,6 +366,7 @@ graph.add_conditional_edges(
         "news": "news",
         "briefing": "briefing",
         "search": "search",
+        "agent": "agent",
     },
 )
 graph.add_edge("chat", END)
@@ -453,5 +376,6 @@ graph.add_edge("weather", END)
 graph.add_edge("news", END)
 graph.add_edge("briefing", END)
 graph.add_edge("search", END)
+graph.add_edge("agent", END)
 
 app = graph.compile()

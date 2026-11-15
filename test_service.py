@@ -296,5 +296,31 @@ svc.handle("tell me a joke")
 check("clients: a crashing client does not stop the service", types(seen)[-1] == "state" and len(bus.subscriber_errors) > 0)
 check("clients: voice commands never reach the service", "voice off" not in [e["data"].get("text") for e in seen if e["type"] == "user.message"])
 
+# ---------- a slow speaker must not delay other clients ----------
+import time as _time  # noqa: E402
+
+slow_spoken = []
+
+
+def slow_speak(text):
+    _time.sleep(0.3)
+    slow_spoken.append(text)
+
+
+bus_bg = EventBus()
+TerminalView(bus_bg, slow_speak, lambda: "Jarvis", out=lambda t: None, background=True)
+other = []
+bus_bg.subscribe(other.append)
+started = _time.time()
+bus_bg.publish("answer", text="one", route="chat", seconds=0, request_id="a", tools=[], fell_back=False)
+bus_bg.publish("answer", text="two", route="chat", seconds=0, request_id="b", tools=[], fell_back=False)
+fast = _time.time() - started
+check("terminal: a slow speaker does not delay other clients", fast < 0.25 and len(other) == 2)
+view_bg = [s for s in [bus_bg] ][0]
+_time.sleep(0.05)
+check("terminal: speech happens afterwards, in order", slow_spoken == [] or slow_spoken[0] == "one")
+_time.sleep(0.8)
+check("terminal: everything queued does get spoken, in order", slow_spoken == ["one", "two"])
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

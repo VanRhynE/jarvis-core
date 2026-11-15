@@ -1,3 +1,4 @@
 {
-  "agent": true
+  "agent": true,
+  "ui_theme": "auto"
 }

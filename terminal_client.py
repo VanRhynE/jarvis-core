@@ -8,18 +8,42 @@ Voice on and off is a property of this client (a watch has no speaker, a phone m
 be silent), so those two commands are handled here and never reach the service.
 """
 
+import queue
+import threading
+
 from events import (
     ANSWER, APPROVAL_RESOLVED, COMMAND_REPLY, FAILURE, LEARNING, NOTICE, SESSION_ENDED, SESSION_STARTED,
 )
 
 
 class TerminalView:
-    def __init__(self, bus, speak, name_fn, out=print):
+    def __init__(self, bus, speak, name_fn, out=print, background=False):
         self.speak_fn = speak
         self.name_fn = name_fn
         self.out = out
         self.voice = True
+        # With background=True, speech happens on its own thread, in order, so a slow
+        # speaker never delays the other clients (the screen) from hearing an event.
+        self._speech = None
+        if background:
+            self._speech = queue.Queue()
+            threading.Thread(target=self._speech_loop, daemon=True, name="jarvis-speech").start()
         self._unsubscribe = bus.subscribe(self.on_event)
+
+    def _speech_loop(self) -> None:
+        while True:
+            text = self._speech.get()
+            try:
+                self.speak_fn(text)
+            except Exception as error:  # noqa: BLE001
+                self.out(f"(speech problem: {error})")
+            finally:
+                self._speech.task_done()
+
+    def drain(self) -> None:
+        """Wait until everything queued has been spoken (so the microphone never hears it)."""
+        if self._speech is not None:
+            self._speech.join()
 
     def close(self) -> None:
         self._unsubscribe()
@@ -27,7 +51,10 @@ class TerminalView:
     # ---------- output ----------
     def _say(self, text: str) -> None:
         if self.voice and text:
-            self.speak_fn(text)
+            if self._speech is not None:
+                self._speech.put(text)
+            else:
+                self.speak_fn(text)
 
     def _show(self, text: str) -> None:
         self.out(f"\n{self.name_fn()}: {text}")

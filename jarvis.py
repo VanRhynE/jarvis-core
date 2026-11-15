@@ -246,6 +246,8 @@ def confirm(action: str, typed_only: bool = None) -> bool:
     if typed_only is None:
         typed_only = needs_typed_confirmation(action)
     q = VOICE_CTX["q"]
+    if VIEW is not None:
+        VIEW.drain()   # let the question finish being spoken before listening or typing
 
     if q is not None and not typed_only:
         flush(q)
@@ -280,7 +282,9 @@ def process_request(question: str, source: str = "text") -> bool:
     """Send one request to the service. Returns True if the program should quit."""
     if VIEW.handle_client_command(question):
         return False
-    return SERVICE.handle(question, source)["quit"]
+    quit_now = SERVICE.handle(question, source)["quit"]
+    VIEW.drain()   # the reply is spoken on its own thread; wait so the microphone never hears it
+    return quit_now
 
 
 def start_screen() -> None:
@@ -302,7 +306,7 @@ def main() -> None:
     PERSONA = SERVICE.persona
     VOICE = get_voice(PERSONA)
     SERVICE.on_voice_changed = rebuild_voice
-    VIEW = TerminalView(BUS, speak, lambda: PERSONA["name"])
+    VIEW = TerminalView(BUS, speak, lambda: PERSONA["name"], background=True)
     SERVICE.start()
     if "--ui" in sys.argv[1:]:
         start_screen()

@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 
 import conversation_learning
+import computer
 import records
 import session
 import settings
@@ -54,6 +55,8 @@ HELP_LINES = (
     "             speak brief  |  speak in full  (now: {speech})",
     "Location:    location: Parys, South Africa",
     "Permissions: devices  |  permission: lounge tv = ask",
+    "Computer:    create a folder called X on the desktop  |  open desktop  |  launch league of legends",
+    "             add app league of legends  |  my apps  |  computer  |  allow site op.gg",
     "Voice:       voice on  |  voice off  |  quit",
 )
 
@@ -111,9 +114,15 @@ class JarvisService:
         self.bus.publish(COMMAND_REPLY, text=text, kind=kind, speak=speak,
                          spoken=(spoken if spoken is not None else self._spoken(text)) if speak else "")
 
-    def approve(self, action: str, device=None, question=None) -> bool:
-        """Ask for approval through whichever client is attached. No client means no."""
-        typed_only = needs_typed_confirmation(action)
+    def approve(self, action: str, device=None, question=None, typed_only=None, announce=True) -> bool:
+        """Ask for approval through whichever client is attached. No client means no.
+
+        Whatever the answer, every screen is told the question is closed (an empty
+        'approval.resolved'), so a card can never stay on a screen nobody can answer.
+        A caller that publishes its own 'approval.resolved' with words passes announce=False.
+        """
+        if typed_only is None:
+            typed_only = needs_typed_confirmation(action)
         self.bus.publish(APPROVAL_REQUESTED, action=action, device=device, typed_only=typed_only,
                          question=question or f"Do you want me to {action}?")
         approved = False
@@ -122,6 +131,8 @@ class JarvisService:
                 approved = bool(self.approver(action, device, typed_only))
             except Exception:  # noqa: BLE001
                 approved = False
+        if announce:
+            self.bus.publish(APPROVAL_RESOLVED, action=action, device=device, approved=approved, text="", spoken="")
         return approved
 
     def change_setting(self, key: str, value) -> None:
@@ -310,6 +321,33 @@ class JarvisService:
             return f"Use: permission: <device name> = {' / '.join(LEVELS)}"
         return None
 
+    def run_computer_plan(self, plan: dict) -> str:
+        """One computer action: check the person's settings, ask if they say to, then do it."""
+        verdict, why = computer.check(plan)
+        description = computer.describe(plan)
+        if verdict == "deny":
+            return f"I am not allowed to {description}. {why}"
+        if verdict == "ask":
+            if not self.approve(computer.action_word(plan), computer.target_label(plan),
+                                question=f"Do you want me to {description}?", typed_only=False):
+                self._log(f"declined: {description}", "computer", "cancelled")
+                return "Okay, cancelled."
+        message = computer.execute(plan)
+        self._log(f"{'approved' if verdict == 'ask' else 'allowed'}: {description}", "computer", message)
+        return message
+
+    def handle_computer_command(self, text: str):
+        intent = computer.interpret(text)
+        if intent is None:
+            return None
+        if intent.kind == "reply":
+            return intent.text
+        if intent.kind == "change":
+            if self.approve(intent.action, intent.device, question=intent.question, typed_only=intent.typed_only):
+                return intent.apply()
+            return "Okay, I left it as it was."
+        return self.run_computer_plan(intent.plan)
+
     def handle_memory_command(self, text: str):
         return handle_memory_text(text)
 
@@ -352,7 +390,8 @@ class JarvisService:
             return {"quit": False}
 
         handlers = (self.handle_speech_command, self.handle_persona_command, self.handle_location_command, self.handle_interest_command,
-                    self.handle_permission_command, self.handle_memory_command, self.handle_agent_command)
+                    self.handle_permission_command, self.handle_computer_command, self.handle_memory_command,
+                    self.handle_agent_command)
         for handler in handlers:
             reply = handler(question)
             if reply is not None:
@@ -421,10 +460,12 @@ class JarvisService:
         pending = result.get("pending")
         if pending:
             phrase_question = result["answer"]
-            approved = self.approve(pending["action"], pending["device"], question=phrase_question)
+            is_computer = bool(pending.get("plan"))
+            approved = self.approve(pending["action"], pending["device"], question=phrase_question,
+                                    typed_only=False if is_computer else None, announce=False)
             if approved:
-                message = execute(pending["device"], pending["action"])
-                self._log(f"approved: {pending['action']} {pending['device']}", "home", message)
+                message = computer.execute(pending["plan"]) if is_computer else execute(pending["device"], pending["action"])
+                self._log(f"approved: {pending['action']} {pending['device']}", "computer" if is_computer else "home", message)
             else:
                 message = "Okay, cancelled."
                 self._log(f"declined: {pending['action']} {pending['device']}", "home", message)

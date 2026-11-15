@@ -145,7 +145,7 @@ export function chatWidget(body, panel, ctx) {
       h("div", {}, d.what),
       h("ol", {}, (d.steps || []).map((s) => h("li", {}, s))));
   });
-  ctx.on("approval.resolved", (e) => add("plain", e.data.text));
+  ctx.on("approval.resolved", (e) => { if (e.data.text) add("plain", e.data.text); });
   ctx.on("learning", (e) => add("note", e.data.text));
   ctx.on("notice", (e) => add("note", e.data.text));
   ctx.on("state", (e) => {

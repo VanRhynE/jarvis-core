@@ -82,8 +82,9 @@ class TerminalView:
             self._show(data["text"])
             self._say(data.get("spoken", ""))
         elif kind == APPROVAL_RESOLVED:
-            self._show(data["text"])
-            self._say(data.get("spoken", data["text"]))
+            if data.get("text"):          # an empty one only closes the question on screens
+                self._show(data["text"])
+                self._say(data.get("spoken", data["text"]))
         elif kind == LEARNING:
             self.out(data["text"])
         elif kind == SESSION_ENDED:

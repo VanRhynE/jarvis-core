@@ -13,6 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import computer  # noqa: E402
 import events  # noqa: E402
 import memory  # noqa: E402
 import model_config  # noqa: E402
@@ -32,6 +33,19 @@ records.RECORDS_FILE = work / "records.jsonl"
 model_config.MODELS_FILE = work / "models.json"
 settings.SETTINGS_FILE = work / "settings.json"
 speech_text.PRONUNCIATIONS_FILE = work / "pronunciations.json"
+computer.CONFIG_FILE = work / "computer.json"
+PLACES_DIR = work / "places"
+for _p in computer.PLACES:
+    (PLACES_DIR / _p.capitalize()).mkdir(parents=True, exist_ok=True)
+START_DIR = work / "start" / "Programs"
+START_DIR.mkdir(parents=True, exist_ok=True)
+(START_DIR / "League of Legends.lnk").write_text("shortcut")
+computer.place_path = lambda place: PLACES_DIR / place.capitalize()
+computer.start_menu_dirs = lambda: [START_DIR]
+computer.app_roots = lambda: [START_DIR]
+STARTED = []
+computer.start_file = lambda path: STARTED.append(path)
+computer.open_url = lambda url: STARTED.append(url)
 
 passed = failed = 0
 _real_to_spoken = speech_text.to_spoken
@@ -225,6 +239,12 @@ check("approval: clearing interests asks first and respects no", CLEARED == [] a
 svc, bus, seen = make(approver=lambda a, d, t: True)
 svc.handle("interest: clear")
 check("approval: clearing interests runs on yes", CLEARED == [True])
+check("approval: and the question is closed on screens", [e["data"]["approved"] for e in seen if e["type"] == "approval.resolved"] == [True])
+quiet_bus = EventBus()
+quiet_out, quiet_say = [], []
+TerminalView(quiet_bus, quiet_say.append, lambda: "Jarvis", out=quiet_out.append)
+quiet_bus.publish("approval.resolved", action="x", device=None, approved=True, text="", spoken="")
+check("terminal: an empty 'approval.resolved' prints and says nothing", quiet_out == [] and quiet_say == [])
 svc, bus, seen = make(approver=None)
 CLEARED.clear()
 svc.handle("interest: clear")
@@ -360,6 +380,96 @@ check("speech: 'speak in full' goes back", settings.get("speech") == "full")
 NEXT_RESULT["value"] = PLAIN
 check("speech: the help mentions the new commands", any("pronounce:" in line for line in svc.help_lines()) and any("now: full" in line for line in svc.help_lines()))
 check("speech: a speech problem never stops an answer", (lambda: (setattr(speech_text, "to_spoken", lambda *a, **k: 1 / 0), svc.handle("hello there"), setattr(speech_text, "to_spoken", _real_to_spoken))[1])() is not None and [e for e in seen if e["type"] == "answer"][-1]["data"]["spoken"] == "Here is a joke.")
+
+# ---------- computer control ----------
+asked = []
+svc, bus, seen = make(approver=lambda action, device, typed_only: (asked.append((action, device, typed_only)) or True))
+svc.handle("create a folder called Projects on the desktop")
+replies = [e for e in seen if e["type"] == "command.reply"]
+check("computer: a folder needs a yes by default and the question is written by code", asked == [("create folder", "Projects in Desktop", False)] and [e for e in seen if e["type"] == "approval.requested"][0]["data"]["question"] == "Do you want me to create a folder called Projects on the Desktop?")
+check("computer: on yes the folder is made and the person is told", (PLACES_DIR / "Desktop" / "Projects").is_dir() and replies[-1]["data"]["text"].startswith("Done."))
+check("computer: no model is involved (it works with the agent off)", types(seen)[:2] == ["user.message", "approval.requested"] and "state" not in types(seen)[:3])
+closed = [e for e in seen if e["type"] == "approval.resolved"]
+check("computer: after a yes the question is closed on every screen (no stuck card)", len(closed) == 1 and closed[0]["data"]["approved"] is True and closed[0]["data"]["text"] == "" and types(seen).index("approval.resolved") > types(seen).index("approval.requested"))
+svc, bus, seen = make(approver=lambda a, d, t: False)
+svc.handle("create a folder called Nope on the desktop")
+check("computer: after a no the question is closed too", [e["data"]["approved"] for e in seen if e["type"] == "approval.resolved"] == [False])
+check("computer: no cancels and nothing is made", not (PLACES_DIR / "Desktop" / "Nope").exists() and [e for e in seen if e["type"] == "command.reply"][-1]["data"]["text"] == "Okay, cancelled.")
+svc, bus, seen = make(approver=None)
+svc.handle("create a folder called Nobody on the desktop")
+check("computer: and when nobody can answer", [e["data"]["approved"] for e in seen if e["type"] == "approval.resolved"] == [False])
+check("computer: with no one to ask nothing happens", not (PLACES_DIR / "Desktop" / "Nobody").exists())
+svc, bus, seen = make(approver=lambda a, d, t: True)
+svc.handle("create a folder called Pics in pictures")
+check("computer: a place that is not allowed is refused without even asking", not (PLACES_DIR / "Pictures" / "Pics").exists() and "allow place pictures" in [e for e in seen if e["type"] == "command.reply"][-1]["data"]["text"] and "approval.requested" not in types(seen))
+asked.clear()
+svc, bus, seen = make(approver=lambda a, d, t: (asked.append(a) or True))
+svc.handle("allow place pictures")
+check("computer: allowing a place asks first", asked == ["allow place"] and "pictures" in computer.load()["places"])
+svc.handle("remove place pictures")
+check("computer: taking a place away needs no question", asked == ["allow place"] and "pictures" not in computer.load()["places"])
+asked.clear()
+svc.handle("computer: create folder = allow")
+svc.handle("create a folder called Quick on the desktop")
+check("computer: once allowed it just happens", (PLACES_DIR / "Desktop" / "Quick").is_dir() and asked == ["allow more"])
+svc.handle("computer: create folder = ask")
+
+asked.clear()
+svc, bus, seen = make(approver=lambda a, d, t: (asked.append((a, t)) or True))
+svc.handle("launch league of legends")
+check("computer: an unlisted program is not started and the person is told how to add it", STARTED == [] and "add app league of legends" in [e for e in seen if e["type"] == "command.reply"][-1]["data"]["text"] and asked == [])
+svc.handle("add app league of legends")
+check("computer: adding a program needs typed confirmation", asked == [("add app", True)] and "league of legends" in computer.load()["apps"])
+asked.clear()
+STARTED.clear()
+svc.handle("launch league of legends")
+check("computer: then it is started after a yes", asked == [("launch app", False)] and STARTED == [str(START_DIR / "League of Legends.lnk")])
+svc, bus, seen = make(approver=lambda a, d, t: False)
+STARTED.clear()
+svc.handle("start league")
+check("computer: a no does not start it", STARTED == [])
+svc, bus, seen = make(approver=lambda a, d, t: False)
+svc.handle("add app league of legends")
+computer.remove_app("league of legends")
+svc.handle("add app league of legends")
+check("computer: a declined addition changes nothing", "league of legends" not in computer.load()["apps"] and [e for e in seen if e["type"] == "command.reply"][-1]["data"]["text"] == "Okay, I left it as it was.")
+svc, bus, seen = make(approver=lambda a, d, t: True)
+svc.handle("add app league of legends")
+check("computer: the screen shows the path in the question", "League of Legends.lnk" in [e for e in seen if e["type"] == "approval.requested"][-1]["data"]["question"])
+svc.handle("add app powershell")
+check("computer: a shell cannot be added however it is asked", "powershell" not in " ".join(computer.load()["apps"]))
+svc.handle("open op.gg")
+check("computer: opening an approved site asks, then opens it", STARTED[-1] == "https://op.gg")
+svc.handle("open the desktop")
+check("computer: opening a folder needs no question by default", STARTED[-1] == str(PLACES_DIR / "Desktop") and types(seen).count("approval.requested") == 2)
+svc.handle("computer")
+check("computer: the settings can be read", "create folder: ask" in [e for e in seen if e["type"] == "command.reply"][-1]["data"]["text"])
+check("computer: ordinary requests still reach the assistant", (svc.handle("what is a computer?"), [e for e in seen if e["type"] == "answer"])[1] != [])
+
+# a request made through the assistant waits for the same yes
+computer.apply_level("create_folder", "ask")
+NEXT_RESULT["value"] = {"answer": "Do you want me to create a folder called Agent on the Desktop?", "route": "agent",
+                        "pending": {"action": "create folder", "device": "Agent in Desktop",
+                                    "plan": {"kind": "create_folder", "place": "desktop", "name": "Agent"},
+                                    "question": "Do you want me to create a folder called Agent on the Desktop?"}, "evidence": []}
+asked.clear()
+svc, bus, seen = make(approver=lambda a, d, t: (asked.append((a, d, t)) or True))
+svc.handle("please organise my project")
+check("computer: the assistant's request is closed once, with words", [e["data"]["text"] != "" for e in seen if e["type"] == "approval.resolved"] == [True])
+check("computer: the assistant's request asks with the same card", asked == [("create folder", "Agent in Desktop", False)] and types(seen).count("approval.requested") == 1)
+check("computer: and runs only on yes", (PLACES_DIR / "Desktop" / "Agent").is_dir() and [e for e in seen if e["type"] == "approval.resolved"][0]["data"]["approved"] is True)
+NEXT_RESULT["value"] = dict(NEXT_RESULT["value"])
+(PLACES_DIR / "Desktop" / "Agent").rmdir()
+svc, bus, seen = make(approver=lambda a, d, t: False)
+svc.handle("please organise my project")
+check("computer: a no from the assistant's request makes nothing", not (PLACES_DIR / "Desktop" / "Agent").exists())
+computer.apply_level("create_folder", "never")
+svc, bus, seen = make(approver=lambda a, d, t: True)
+svc.handle("please organise my project")
+check("computer: a setting changed while waiting is respected", not (PLACES_DIR / "Desktop" / "Agent").exists() and "do not allow" in [e for e in seen if e["type"] == "approval.resolved"][0]["data"]["text"])
+computer.apply_level("create_folder", "ask")
+NEXT_RESULT["value"] = PLAIN
+check("computer: the help mentions it", any("create a folder" in line for line in svc.help_lines()))
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

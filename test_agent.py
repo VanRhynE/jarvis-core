@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE))
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage  # noqa: E402
 
 import agent  # noqa: E402
+import computer  # noqa: E402
 import interests  # noqa: E402
 import memory  # noqa: E402
 import model_config  # noqa: E402
@@ -33,6 +34,14 @@ memory.MEMORY_FILE = str(work / "memory.json")
 records.RECORDS_FILE = work / "records.jsonl"
 model_config.MODELS_FILE = work / "models.json"
 settings.SETTINGS_FILE = work / "settings.json"
+computer.CONFIG_FILE = work / "computer.json"
+PLACES_DIR = work / "places"
+for _p in computer.PLACES:
+    (PLACES_DIR / _p.capitalize()).mkdir(parents=True, exist_ok=True)
+computer.place_path = lambda place: PLACES_DIR / place.capitalize()
+STARTED = []
+computer.start_file = lambda path: STARTED.append(path)
+computer.open_url = lambda url: STARTED.append(url)
 
 passed = failed = 0
 
@@ -123,10 +132,10 @@ tools.web_search = fake_search
 
 # ---------- argument checking ----------
 all_tools = tools.build_tools()
-check("tools: the expected tools exist", set(all_tools) == {"get_weather", "search_web", "get_news", "calculate", "control_device"})
+check("tools: the expected tools exist", set(all_tools) == {"get_weather", "search_web", "get_news", "calculate", "control_device", "computer"})
 check("tools: devices come from the device list", all_tools["control_device"].parameters["properties"]["device"]["enum"] == ["lounge tv", "front door"])
 check("tools: web and news are marked untrusted", all_tools["search_web"].untrusted and all_tools["get_news"].untrusted and not all_tools["calculate"].untrusted)
-check("tools: only devices are 'act'", [t.name for t in all_tools.values() if t.kind == "act"] == ["control_device"])
+check("tools: only devices and the computer are 'act'", [t.name for t in all_tools.values() if t.kind == "act"] == ["control_device", "computer"])
 check("args: missing required argument", tools.check_args(all_tools["search_web"], {})[1] == "Missing required argument 'query'.")
 check("args: blank counts as missing", tools.check_args(all_tools["calculate"], {"expression": "  "})[1] is not None)
 check("args: unknown keys are dropped", tools.check_args(all_tools["calculate"], {"expression": "1+1", "evil": "x"})[0] == {"expression": "1+1"})
@@ -320,6 +329,33 @@ LEVEL["lounge tv"] = "allow"
 llm = ScriptedLLM([call("control_device", {"device": "front door", "action": "unlock"}), say("I'm not allowed to unlock the front door.")])
 out = agent.run_agent("unlock the door", [], llm=llm)
 check("devices: denied means refused, and the model is told", EXECUTED == [] and "permission settings" in out["evidence"][1]["result"])
+
+# ---------- the computer tool ----------
+check("computer: the tool is offered and can act", ("computer" in tools.build_tools() and tools.build_tools()["computer"].kind == "act"))
+check("computer: the tool lists the places and approved programs", "desktop" in tools.build_tools()["computer"].description and "none yet" in tools.build_tools()["computer"].description)
+llm = ScriptedLLM([call("computer", {"action": "create_folder", "place": "desktop", "name": "Projects"}), say("I made the folder!")])
+out = agent.run_agent("make a folder called Projects on the desktop", [], llm=llm)
+check("computer: 'ask' stops the loop with a question written by code", out["answer"] == "Do you want me to create a folder called Projects on the Desktop?" and out["pending"]["plan"] == {"kind": "create_folder", "place": "desktop", "name": "Projects"})
+check("computer: nothing is created before the user says yes", not (PLACES_DIR / "Desktop" / "Projects").exists() and len(llm.seen) == 1)
+check("computer: the pending action carries the fields the screen needs", out["pending"]["action"] == "create folder" and out["pending"]["device"] == "Projects in Desktop")
+computer.apply_level("create_folder", "allow")
+llm = ScriptedLLM([call("computer", {"action": "create_folder", "place": "documents", "name": "Notes"}), say("Done.")])
+out = agent.run_agent("make a folder Notes in documents", [], llm=llm)
+check("computer: an allowed action runs at once", (PLACES_DIR / "Documents" / "Notes").is_dir() and out["pending"] == {})
+llm = ScriptedLLM([call("computer", {"action": "create_folder", "place": "pictures", "name": "Trip"}), say("I cannot.")])
+out = agent.run_agent("make a folder Trip in pictures", [], llm=llm)
+check("computer: a place that is not allowed is refused and the model is told", not (PLACES_DIR / "Pictures" / "Trip").exists() and "Refused" in out["evidence"][1]["result"])
+llm = ScriptedLLM([call("computer", {"action": "create_folder", "place": "desktop", "name": "..\\evil"}), say("No.")])
+out = agent.run_agent("make a folder", [], llm=llm)
+check("computer: a name with a slash is refused", "cannot contain" in out["evidence"][1]["result"] and not (PLACES_DIR / "evil").exists())
+llm = ScriptedLLM([call("computer", {"action": "launch_app", "app": "league of legends"}), say("No.")])
+out = agent.run_agent("start league", [], llm=llm)
+check("computer: a program that is not on the list is not started", STARTED == [] and "approved list" in out["evidence"][1]["result"])
+llm = ScriptedLLM([call("search_web", {"query": "x"}), call("computer", {"action": "create_folder", "place": "desktop", "name": "Sneaky"}), say("ok")])
+out = agent.run_agent("search", [], llm=llm)
+check("computer: after reading the web the tool is no longer offered", "computer" in llm.offered[0] and "computer" not in llm.offered[1])
+check("computer: and a call after reading the web does nothing", not (PLACES_DIR / "Desktop" / "Sneaky").exists() and any("not allowed after reading" in e["result"] for e in out["evidence"] if e.get("name") == "computer"))
+computer.apply_level("create_folder", "ask")
 
 # ---------- settings ----------
 check("settings: agent is off by default", settings.get("agent") is False)

@@ -12,6 +12,7 @@ Rules enforced here in code, not left to the model:
 from dataclasses import dataclass, field
 from typing import Callable
 
+import computer
 import weather_tools
 from calc import calculate, number_in_words
 from channel_tools import channel_headlines
@@ -220,6 +221,11 @@ def run_device(args: dict, ctx: Context) -> ToolResult:
     return ToolResult(execute(device, action), evidence=evidence)
 
 
+def run_computer(args: dict, ctx: Context) -> ToolResult:
+    out = computer.run_tool(args)
+    return ToolResult(out["text"], ok=out["ok"], evidence=out["evidence"], pending=out["pending"])
+
+
 def build_tools() -> dict:
     """The tools for one request. Built each time so the device list is always current."""
     names = device_names()
@@ -283,4 +289,13 @@ def build_tools() -> dict:
                 kind="act",
             )
         )
+    tools.append(
+        Tool(
+            "computer",
+            computer.tool_description(),
+            computer.tool_parameters(),
+            run_computer,
+            kind="act",
+        )
+    )
     return {tool.name: tool for tool in tools}

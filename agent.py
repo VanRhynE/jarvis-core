@@ -46,6 +46,7 @@ NEEDS_TOOL = re.compile(
     r"\b(news|headlines?|latest|breaking|what'?s new|what is happening|what'?s happening"
     r"|weather|forecast|rain|raining|temperature|umbrella|sunny|cold|hot|humid"
     r"|turn (on|off)|switch (on|off)|lock|unlock|dim|brighten"
+    r"|(create|make|new) (a |an )?(new )?folder"
     r"|percent|percentage|plus|minus|times|divided)\b|%|\d\s*[-+*/x×÷]\s*\d",
     re.IGNORECASE,
 )
@@ -235,7 +236,8 @@ def run_agent(question: str, history=None, llm=None, tools=None) -> dict:
 
     if pending:
         phrase = ACTION_PHRASES.get(pending["action"], pending["action"])
-        return {"answer": f"Do you want me to {phrase} the {pending['device']}?", "route": "agent",
+        question_text = pending.get("question") or f"Do you want me to {phrase} the {pending['device']}?"
+        return {"answer": question_text, "route": "agent",
                 "pending": pending, "evidence": [summary, *trace]}
 
     if not final:

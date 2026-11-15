@@ -355,13 +355,26 @@ class ModuleHost:
             parts.append("be able to ask to " + ", ".join(a.replace("_", " ") for a in perm["actions"]))
         return "; ".join(parts) if parts else "use nothing outside itself"
 
+    # Recipes whose data cannot be fetched yet are not suggested to anyone. video-feed needs a channel list.
+    NOT_READY = {"video-feed"}
+
+    def ready(self, mid):
+        """True when every source of the recipe can be read today (so a person is not offered an empty panel)."""
+        entry = self.catalogue.get(mid)
+        if entry is None:
+            return False
+        manifest = entry["manifest"]
+        if manifest["family"] in self.NOT_READY:
+            return False
+        return all(s["block"] not in NOT_CONNECTED for s in manifest["needs"]["sources"])
+
     def status(self):
         enabled = set(self.enabled().values())
         out = []
         for mid, entry in sorted(self.catalogue.items(), key=lambda kv: kv[1]["manifest"]["title"].lower()):
             m, perm = entry["manifest"], entry["permissions"]
             out.append({"id": mid, "family": m["family"], "title": m["title"], "view": m["view"]["type"],
-                        "level": perm["level"], "auto_ok": perm["auto_ok"], "needs": self.describe_needs(mid),
+                        "level": perm["level"], "auto_ok": perm["auto_ok"], "needs": self.describe_needs(mid), "ready": self.ready(mid),
                         "enabled": mid in enabled})
         return out
 

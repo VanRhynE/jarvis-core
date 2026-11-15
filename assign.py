@@ -25,7 +25,7 @@ def score(manifest, wanted):
     if not hits:
         return 0.0, []
     total = min(1.0, sum(w for _, w in hits) / 1.5)
-    return round(total * float(fit.get("weight", 0.5)), 4), [n for n, _ in hits]
+    return round(total * float(fit.get("weight", 0.5)), 4), list(dict.fromkeys(n for n, _ in hits))
 
 
 def rank_modules(modules, facts, k=6, min_score=0.05):
@@ -48,7 +48,7 @@ def rank_modules(modules, facts, k=6, min_score=0.05):
         chosen.append({
             "id": mid, "family": family, "title": entry["manifest"]["title"], "score": s,
             "because": why,
-            "reason": "Added because you like " + ", ".join(why[:3]) + ".",
+            "reason": "Added because it fits: " + ", ".join(why[:3]) + ".",
             "needs_approval": not perm["auto_ok"],
             "level": perm["level"],
         })

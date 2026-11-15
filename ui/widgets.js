@@ -324,7 +324,7 @@ export function moduleWidget(body, panel, ctx) {
     for (const n of data.notes || []) notes.push(String(n));
     head.textContent = notes.join(" ");
     if (!items.length) {
-      list.append(h("div", { class: "placeholder" }, data.message || (notes.length ? "Nothing to show right now." : "Nothing here yet.")));
+      list.append(h("div", { class: "placeholder" }, data.message || (notes.length ? "Nothing to show right now." : (family === "launcher" ? "No apps yet. Say: add app league of legends" : "Nothing to show yet."))));
       return;
     }
     if (view === "launcher") {

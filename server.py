@@ -218,6 +218,45 @@ def create_app(service, approver: WebApprover, token: str, port: int, ui_dir: Pa
         ok, message = await asyncio.to_thread(service.add_module, key, False)
         return JSONResponse({"ok": ok, "message": message}, status_code=200 if ok else 400)
 
+    # ----- first-run setup (the screen sends answers, a shuffle number and what to keep; layouts are made here) -----
+    def _seed_locks(body):
+        seed = body.get("seed", 0)
+        seed = seed if isinstance(seed, int) and not isinstance(seed, bool) and 0 <= seed <= 1_000_000 else 0
+        return seed, body.get("locks") if isinstance(body.get("locks"), dict) else {}
+
+    @app.get("/api/onboarding")
+    async def onboarding_info():
+        return service.setup_info()
+
+    @app.post("/api/onboarding/answers")
+    async def onboarding_answers(request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        return await asyncio.to_thread(service.setup_answers, body)
+
+    @app.post("/api/onboarding/previews")
+    async def onboarding_previews(request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        seed, locks = _seed_locks(body)
+        return await asyncio.to_thread(service.setup_previews, seed, locks)
+
+    @app.post("/api/onboarding/apply")
+    async def onboarding_apply(request: Request):
+        body, error = await json_body(request)
+        if error:
+            return error
+        seed, locks = _seed_locks(body)
+        ok, message = await asyncio.to_thread(service.setup_apply, seed, locks, body.get("index"))
+        return JSONResponse({"ok": ok, "message": message}, status_code=200 if ok else 400)
+
+    @app.post("/api/onboarding/skip")
+    async def onboarding_skip():
+        await asyncio.to_thread(service.setup_skip)
+        return {"ok": True}
+
     @app.get("/api/history")
     async def history_list():
         return {"points": await asyncio.to_thread(ui_spec.list_history)}

@@ -270,7 +270,7 @@ fam = [c["family"] for c in gamer]
 check("people: a gamer gets League news, videos and the launcher", {"league-news", "video-feed", "launcher"} <= set(fam))
 check("people: a gamer does not get photos or mail", "photos" not in fam and "mail-digest" not in fam)
 check("people: League news comes before less relevant things", fam[0] == "league-news")
-check("people: every choice says why", all(c["reason"].startswith("Added because you like") for c in gamer))
+check("people: every choice says why", all(c["reason"].startswith("Added because it fits: ") for c in gamer))
 photog = assign.rank_modules(shipped, person(("interest", "photography", 1.0), ("work", "photographer", 1.0), ("interest", "sea", 0.9)))
 check("people: a photographer gets the photo library first", photog and photog[0]["family"] == "photos")
 check("people: the photo library is marked as needing approval", photog[0]["needs_approval"] is True)

@@ -1,5 +1,6 @@
 {
   "agent": true,
-  "ui_theme": "my-light",
-  "ui_mode": "simple"
+  "ui_theme": "arcade",
+  "ui_mode": "expert",
+  "ui_adapt": true
 }

@@ -7,6 +7,7 @@ import { h, clear } from "/ui/dom.js";
 import { applyProfile, normalizeLayout, renderLayout } from "/ui/renderer.js";
 import { applyAdaptation, capabilities, planAdaptation } from "/ui/adapt.js";
 import { createChrome } from "/ui/customise.js";
+import { createOnboarding } from "/ui/onboarding.js";
 
 // ---------- token and calls ----------
 const params = new URLSearchParams(location.search);
@@ -219,7 +220,12 @@ async function start() {
   rebuild();
   chrome = createChrome(app);          // the Customise button, the Ctrl+K palette and the Customise window
   window.__jarvis = { store, ctx, app };                      // for tests and the future console
+  const setup = createOnboarding(app);
+  on("onboarding.open", () => { setup.open().catch((e) => console.error(e)); });
   connect();
+  if (!store.safe) {
+    try { const info = await api("/api/onboarding"); if (info.needed) setup.open(info); } catch (e) { /* the screen works without setup */ }
+  }
 }
 
 start();

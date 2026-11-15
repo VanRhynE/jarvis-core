@@ -19,6 +19,8 @@ from datetime import datetime
 import conversation_learning
 import computer
 import module_host
+import onboarding
+import userprofile
 import ui_spec
 import records
 import session
@@ -58,8 +60,9 @@ HELP_LINES = (
     "Location:    location: Parys, South Africa",
     "Permissions: devices  |  permission: lounge tv = ask",
     "Computer:    create a folder called X on the desktop  |  open desktop  |  launch league of legends",
-    "Modules:     modules  |  add module league news  |  remove module music",
     "             add app league of legends  |  my apps  |  computer  |  allow site op.gg",
+    "Modules:     modules  |  add module league news  |  remove module music",
+    "Setup:       setup (choose a look and panels again)  |  skip setup",
     "Voice:       voice on  |  voice off  |  quit",
 )
 
@@ -71,7 +74,7 @@ def _default_invoke(state: dict) -> dict:
 
 
 class JarvisService:
-    def __init__(self, bus=None, persona=None, invoke=None, approver=None, save_persona_fn=None, modules_host=None):
+    def __init__(self, bus=None, persona=None, invoke=None, approver=None, save_persona_fn=None, modules_host=None, profile=None, onboarding_file=None):
         self.bus = bus or EventBus()
         self.persona = persona if persona is not None else load_persona()
         self.conversation = session.Conversation()
@@ -87,6 +90,9 @@ class JarvisService:
         self.ui_proposals = ProposalBox(self.bus)
         # The checked module recipes and their data; the panels on the screen read from here.
         self.modules = modules_host or module_host.ModuleHost(interests=self._interest_words)
+        # What Jarvis knows about the person (every fact shows where it came from) and the first-run setup state.
+        self.profile = profile if profile is not None else userprofile.Profile()
+        self.onboarding = onboarding.Onboarding(self.profile, onboarding_file)
         # Called after the voice or speed changed, so a client with a speaker can rebuild its voice.
         self.on_voice_changed = lambda: None
 
@@ -361,6 +367,76 @@ class JarvisService:
             return "Okay, I left it as it was."
         return self.run_computer_plan(intent.plan)
 
+    # ---------- first-run setup ----------
+    def setup_info(self) -> dict:
+        return {"needed": not self.onboarding.done, "cards": onboarding.CARDS, "answers": self.onboarding.answers()}
+
+    def setup_answers(self, raw) -> dict:
+        answers, problems = self.onboarding.save_answers(raw)
+        return {"ok": True, "answers": answers, "notes": problems}
+
+    def _setup_generate(self, seed, locks):
+        return onboarding.generate(self.profile.facts(), self.modules.catalogue, self.modules.ready, seed, locks)
+
+    def setup_previews(self, seed, locks) -> dict:
+        return onboarding.public(self._setup_generate(seed, locks))
+
+    def setup_apply(self, seed, locks, index):
+        """Applies one of the previewed layouts. Modules that read local names or act ask first. Returns (ok, message)."""
+        # This comes from the screen, not from the keyboard, so any question is asked on the screen.
+        # (The program's approver sends a question to the screen only when the source is "ui".)
+        previous, self.current_source = self.current_source, "ui"
+        try:
+            return self._setup_apply(seed, locks, index)
+        finally:
+            self.current_source = previous
+
+    def _setup_apply(self, seed, locks, index):
+        result = self._setup_generate(seed, locks)
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(result["previews"]):
+            return False, "That layout is not available."
+        chosen = result["previews"][index]
+        kept, declined = [], []
+        for c in chosen["modules"]:
+            if c["needs_approval"] and not self.approve(
+                    "add a module", c["title"],
+                    question=f"Add '{c['title']}'? It will {self.modules.describe_needs(c['id'])}.", typed_only=False):
+                declined.append(c["title"])
+            else:
+                kept.append(c)
+        keep_ids = {("mod-" + c["family"])[:40] for c in kept}
+        decline_ids = {("mod-" + c["family"])[:40] for c in chosen["modules"]} - keep_ids
+        layout = dict(chosen["layout"])
+        layout["panels"] = [p for p in layout["panels"] if p["id"] not in decline_ids]
+        ok, message, _ = ui_spec.save_user_theme(chosen["theme"], chosen["tokens"])
+        if not ok:
+            return False, message
+        ok, message, _ = ui_spec.save_user_layout(layout)
+        if not ok:
+            return False, message
+        for c in kept:
+            self.modules.enable(c["id"], approved=True)
+        self.change_setting("ui_theme", chosen["theme"])
+        self.onboarding.mark_done()
+        self.bus.publish("ui.changed", what="setup")
+        text = f"Your screen is set up: {chosen['name']}."
+        if declined:
+            text += " Left out because you said no: " + ", ".join(declined) + "."
+        return True, text
+
+    def setup_skip(self) -> None:
+        self.onboarding.mark_done()
+
+    def handle_setup_command(self, text: str):
+        lowered = text.lower().strip(" .!?")
+        if lowered in ("setup", "set up", "run setup", "run setup again", "set up jarvis", "setup jarvis", "start setup"):
+            self.bus.publish("onboarding.open")
+            return "Setup is open on the screen. If the screen is not open, start Jarvis with python jarvis.py --ui."
+        if lowered in ("skip setup", "cancel setup"):
+            self.setup_skip()
+            return "Okay, I skipped setup. Say 'setup' any time to do it."
+        return None
+
     # ---------- modules ----------
     def add_module(self, name: str, approved: bool = False):
         """Turns a module on and puts its panel on the screen. Returns (ok, message)."""
@@ -469,7 +545,7 @@ class JarvisService:
             return {"quit": False}
 
         handlers = (self.handle_speech_command, self.handle_persona_command, self.handle_location_command, self.handle_interest_command,
-                    self.handle_permission_command, self.handle_computer_command, self.handle_module_command, self.handle_memory_command,
+                    self.handle_permission_command, self.handle_computer_command, self.handle_setup_command, self.handle_module_command, self.handle_memory_command,
                     self.handle_agent_command)
         for handler in handlers:
             reply = handler(question)

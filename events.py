@@ -37,10 +37,13 @@ APPROVAL_REQUESTED = "approval.requested"  # action, device, typed_only, questio
 APPROVAL_RESOLVED = "approval.resolved"    # action, device, approved, text
 FAILURE = "failure"                    # kind, what, steps[], text
 LEARNING = "learning"                  # topic, weight, text
+SETTINGS_CHANGED = "settings.changed"  # key, value
+ALERT = "alert"                        # level (info | warning | critical), title, text
 
 ALL_TYPES = (
     SESSION_STARTED, SESSION_ENDED, NOTICE, USER_MESSAGE, STATE, COMMAND_REPLY,
     TOOL_CALL, ANSWER, APPROVAL_REQUESTED, APPROVAL_RESOLVED, FAILURE, LEARNING,
+    SETTINGS_CHANGED, ALERT,
 )
 
 

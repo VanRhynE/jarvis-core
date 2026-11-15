@@ -1,6 +1,8 @@
 """Switches you can change while Jarvis runs, kept in settings.json.
 
-    agent   False = the standard workers (default), True = Jarvis chooses its own tools
+    agent     False = the standard workers (default), True = Jarvis chooses its own tools
+    ui_theme  "auto" (follow the system), "dark" or "light"
+    ui_mode   "simple" (default) or "expert" (shows the tool trace and raw evidence)
 
 A missing or damaged file means the defaults. A damaged file is kept as settings.json.broken.
 """
@@ -10,7 +12,7 @@ import os
 from pathlib import Path
 
 SETTINGS_FILE = Path(__file__).resolve().parent / "settings.json"
-DEFAULTS = {"agent": False}
+DEFAULTS = {"agent": False, "ui_theme": "auto", "ui_mode": "simple"}
 
 
 def load_settings() -> dict:

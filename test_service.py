@@ -150,7 +150,8 @@ check("learning: a followed topic is announced after the answer", len(learned) =
 # ---------- commands ----------
 svc, bus, seen = make()
 svc.handle("agent on")
-check("commands: a settings command is a reply, not an answer", types(seen) == ["user.message", "command.reply"] and seen[1]["data"]["kind"] == "settings")
+check("commands: a settings command is a reply, not an answer", types(seen) == ["user.message", "settings.changed", "command.reply"] and seen[2]["data"]["kind"] == "settings")
+check("commands: clients are told which setting changed", seen[1]["data"] == {"key": "agent", "value": True})
 check("commands: the setting really changed", settings.get("agent") is True)
 check("commands: settings changes are recorded but are not 'the last request'", records.last_request()["question"] == "tell me about the rocket launch")
 svc.handle("agent off")

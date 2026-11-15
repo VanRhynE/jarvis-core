@@ -2,6 +2,7 @@ import collections
 import difflib
 import queue
 import re
+import sys
 import time
 
 import numpy as np
@@ -264,7 +265,13 @@ def confirm(action: str, typed_only: bool = None) -> bool:
     return answer in ("y", "yes")
 
 
+WEB_APPROVER = None
+
+
 def approver(action: str, device, typed_only: bool) -> bool:
+    """Requests that came from the screen are answered on the screen; the rest at the keyboard."""
+    if WEB_APPROVER is not None and SERVICE is not None and SERVICE.current_source == "ui":
+        return WEB_APPROVER(action, device, typed_only)
     return confirm(action, typed_only)
 
 
@@ -276,6 +283,19 @@ def process_request(question: str, source: str = "text") -> bool:
     return SERVICE.handle(question, source)["quit"]
 
 
+def start_screen() -> None:
+    """Start the desktop screen next to the terminal (python jarvis.py --ui)."""
+    global WEB_APPROVER
+    try:
+        from server import WebApprover, open_window, start_in_thread
+    except ImportError:
+        print('(the screen needs two packages: run  pip install fastapi "uvicorn[standard]"  and try again)')
+        return
+    WEB_APPROVER = WebApprover(BUS)
+    url, _stop = start_in_thread(SERVICE, WEB_APPROVER)
+    print("(screen opened in", open_window(url) + ")")
+
+
 def main() -> None:
     global SERVICE, VIEW, PERSONA, VOICE
     SERVICE = JarvisService(BUS, approver=approver)
@@ -284,6 +304,8 @@ def main() -> None:
     SERVICE.on_voice_changed = rebuild_voice
     VIEW = TerminalView(BUS, speak, lambda: PERSONA["name"])
     SERVICE.start()
+    if "--ui" in sys.argv[1:]:
+        start_screen()
 
     while True:
         question = input("\nYou: ").strip()

@@ -12,6 +12,7 @@ lets any number of clients show the same conversation.
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime
 
@@ -23,7 +24,7 @@ import startup_check
 from devices import execute
 from events import (
     ANSWER, APPROVAL_REQUESTED, APPROVAL_RESOLVED, COMMAND_REPLY, FAILURE, LEARNING,
-    SESSION_ENDED, SESSION_STARTED, STATE, TOOL_CALL, USER_MESSAGE, EventBus,
+    SESSION_ENDED, SESSION_STARTED, SETTINGS_CHANGED, STATE, TOOL_CALL, USER_MESSAGE, EventBus,
 )
 from interests import (
     add_topic, block_topic, clear_interests, describe_interests, remove_by_source,
@@ -68,6 +69,10 @@ class JarvisService:
         self._save_persona = save_persona_fn or save_persona
         # approver(action, device, typed_only) -> bool. Without one, nothing is approved.
         self.approver = approver
+        # Which client the current request came from ('text', 'voice', 'ui'), so approvals go back to it.
+        self.current_source = "text"
+        # One request at a time, whichever client it comes from.
+        self._lock = threading.Lock()
         # Called after the voice or speed changed, so a client with a speaker can rebuild its voice.
         self.on_voice_changed = lambda: None
 
@@ -104,6 +109,11 @@ class JarvisService:
             except Exception:  # noqa: BLE001
                 approved = False
         return approved
+
+    def change_setting(self, key: str, value) -> None:
+        """Change a setting and tell every client, so all screens show the same state."""
+        settings.set_value(key, value)
+        self.bus.publish(SETTINGS_CHANGED, key=key, value=value)
 
     # ---------- startup ----------
     def start(self) -> None:
@@ -252,11 +262,11 @@ class JarvisService:
     def handle_agent_command(self, text: str):
         lowered = text.lower().strip(" .!?")
         if lowered in ("agent on", "agent mode on", "turn agent on"):
-            settings.set_value("agent", True)
+            self.change_setting("agent", True)
             return ("Agent mode is on. I will choose my own tools, and I can chain them in one answer. "
                     "If anything goes wrong I fall back to the standard workers. Say 'agent off' to go back.")
         if lowered in ("agent off", "agent mode off", "turn agent off"):
-            settings.set_value("agent", False)
+            self.change_setting("agent", False)
             return "Agent mode is off. I am using the standard workers."
         if lowered in ("agent", "agent status", "agent mode"):
             return ("Agent mode is " + ("on" if settings.get("agent") else "off")
@@ -265,8 +275,15 @@ class JarvisService:
 
     # ---------- one request ----------
     def handle(self, question: str, source: str = "text") -> dict:
-        """Handle one request from any client. Returns {"quit": bool}."""
-        question = question.strip()
+        """Handle one request from any client. Returns {"quit": bool}. One at a time."""
+        with self._lock:
+            self.current_source = source
+            try:
+                return self._handle(question.strip(), source)
+            finally:
+                self.current_source = "text"
+
+    def _handle(self, question: str, source: str) -> dict:
         self.bus.publish(USER_MESSAGE, text=question, source=source)
         lowered = question.lower().strip(" .!?")
 

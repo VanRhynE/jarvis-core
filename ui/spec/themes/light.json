@@ -1,0 +1,16 @@
+{
+  "--bg": "#f4f5f7",
+  "--panel": "#ffffff",
+  "--panel-edge": "#d9dde3",
+  "--fg": "#1b1f24",
+  "--fg-quiet": "#59626e",
+  "--accent": "#1a6fd4",
+  "--accent-fg": "#ffffff",
+  "--good": "#1f8f5a",
+  "--warn": "#a8740a",
+  "--bad": "#c93030",
+  "--user-bubble": "#d7e6fb",
+  "--font": "system-ui, sans-serif",
+  "--radius": "10px",
+  "--density": "1"
+}

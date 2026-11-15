@@ -1,0 +1,32 @@
+[
+  {
+    "key": "agent",
+    "type": "toggle",
+    "label": "Agent mode",
+    "help": "Jarvis chooses its own tools (weather, search, news, calculator, devices). Falls back to the standard workers if anything fails.",
+    "advanced": false
+  },
+  {
+    "key": "ui_theme",
+    "type": "choice",
+    "label": "Theme",
+    "options": [
+      "auto",
+      "dark",
+      "light"
+    ],
+    "help": "Auto follows your system setting.",
+    "advanced": false
+  },
+  {
+    "key": "ui_mode",
+    "type": "choice",
+    "label": "Detail level",
+    "options": [
+      "simple",
+      "expert"
+    ],
+    "help": "Expert adds the tool trace and raw evidence to 'How I answered'.",
+    "advanced": false
+  }
+]

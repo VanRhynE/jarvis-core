@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "panels": [
+    {
+      "id": "status",
+      "type": "status",
+      "title": "Status",
+      "slot": "top"
+    },
+    {
+      "id": "face",
+      "type": "face",
+      "title": "Face",
+      "slot": "side"
+    },
+    {
+      "id": "chat",
+      "type": "chat",
+      "title": "Conversation",
+      "slot": "main"
+    },
+    {
+      "id": "evidence",
+      "type": "evidence",
+      "title": "How I answered",
+      "slot": "side"
+    },
+    {
+      "id": "settings",
+      "type": "settings",
+      "title": "Settings",
+      "slot": "side"
+    }
+  ],
+  "profiles": {
+    "wide": {
+      "min_width": 900,
+      "columns": "minmax(0, 2fr) minmax(0, 1fr)"
+    },
+    "compact": {
+      "min_width": 0,
+      "columns": "minmax(0, 1fr)"
+    }
+  }
+}
